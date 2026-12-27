@@ -1,0 +1,2492 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>DocScan A4 — Quét Tài Liệu Thông Minh</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    :root {
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow-x: hidden;
+      font-family: var(--font-sans);
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    .safe-pb {
+      padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+    }
+    .scan-pulse {
+      animation: scanPulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    @keyframes scanPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.55; }
+    }
+    .shutter-btn {
+      transition: transform 0.12s ease, box-shadow 0.15s ease;
+    }
+    .shutter-btn:active {
+      transform: scale(0.92);
+    }
+    .touch-none {
+      touch-action: none;
+    }
+    /* Custom thin scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 999px;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-50 flex flex-col min-h-screen">
+
+  <!-- Hidden file input for mobile camera / photo gallery -->
+  <input id="fileInputCamera" type="file" accept="image/*" capture="environment" class="hidden" />
+  <input id="fileInputGallery" type="file" accept="image/*" multiple class="hidden" />
+
+  <!-- App Shell -->
+  <div id="app" class="flex flex-col flex-1 min-h-screen max-w-2xl w-full mx-auto bg-slate-950 relative shadow-2xl border-x border-slate-800/60">
+
+    <!-- Top Header -->
+    <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+          <i data-lucide="scan-line" class="w-4 h-4 text-emerald-400"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-sm font-semibold leading-tight text-white truncate">DocScan A4</h1>
+          <p id="headerSubtitle" class="text-[11px] text-slate-400 truncate">Tự động nhận dạng cạnh &amp; xuất PDF</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="btnQuickNewFolder" type="button" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 border border-slate-700 transition">
+          <i data-lucide="folder-plus" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span>Tạo thư mục</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main View Area -->
+    <main class="flex-1 flex flex-col relative pb-20">
+
+      <!-- VIEW 1: SCANNER -->
+      <section id="viewScanner" class="flex flex-col flex-1">
+        <!-- Active Folder Selector Strip -->
+        <div class="bg-slate-900/70 border-b border-slate-800/80 px-3 py-2 flex items-center gap-2">
+          <span class="text-[11px] uppercase tracking-wider text-slate-400 font-medium shrink-0">Lưu vào:</span>
+          <div class="flex-1 min-w-0 relative">
+            <select id="activeFolderSelect" class="w-full appearance-none bg-slate-800 border border-slate-700 text-slate-100 text-xs font-medium rounded-lg pl-2.5 pr-7 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500 truncate"></select>
+            <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+          </div>
+          <button id="btnOpenActiveFolder" type="button" class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-medium shrink-0 flex items-center gap-1">
+            <i data-lucide="folder-open" class="w-3.5 h-3.5"></i>
+            <span id="activeFolderCount">0</span>
+          </button>
+        </div>
+
+        <!-- Viewfinder Stage -->
+        <div id="viewfinderStage" class="relative flex-1 min-h-[380px] sm:min-h-[460px] bg-black overflow-hidden flex items-center justify-center">
+          <video id="cameraVideo" autoplay playsinline webkit-playsinline muted class="w-full h-full object-cover hidden"></video>
+          <canvas id="overlayCanvas" class="w-full h-full block"></canvas>
+
+          <!-- Detection Status Pill -->
+          <div id="detectStatusBadge" class="hidden absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-slate-900/80 backdrop-blur border border-slate-700/80 text-[11px] font-medium flex items-center gap-1.5 shadow-lg whitespace-nowrap">
+            <span id="detectDot" class="w-2 h-2 rounded-full bg-amber-400 scan-pulse"></span>
+            <span id="detectStatusText">Sẵn sàng quét tài liệu</span>
+          </div>
+
+          <!-- Auto-mode indicator / Camera off fallback overlay -->
+          <div id="cameraFallbackPanel" class="absolute inset-0 z-10 flex flex-col items-center justify-center p-5 text-center bg-gradient-to-b from-slate-900/95 via-slate-900/90 to-slate-950">
+            <div class="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mb-3">
+              <i data-lucide="camera" class="w-8 h-8 text-emerald-400"></i>
+            </div>
+            <h2 class="text-base font-semibold text-white mb-1">Bắt đầu quét tài liệu</h2>
+            <p class="text-xs text-slate-300 max-w-xs mb-4 leading-relaxed">
+              Mở camera để tự động nhận dạng khung viền tài liệu trực tiếp, hoặc chọn ảnh chụp từ điện thoại.
+            </p>
+            <div class="flex flex-wrap items-center justify-center gap-2 w-full max-w-xs">
+              <button id="btnStartCamera" type="button" class="flex-1 min-w-[140px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition">
+                <i data-lucide="video" class="w-4 h-4"></i>
+                <span>Bật Camera</span>
+              </button>
+              <button id="btnTryDemoDoc" type="button" class="flex-1 min-w-[140px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium border border-slate-700 flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="sparkles" class="w-4 h-4 text-sky-400"></i>
+                <span>Quét thử mẫu</span>
+              </button>
+            </div>
+            <div class="flex items-center gap-2 mt-2.5">
+              <button id="btnPickNativeCamera" type="button" class="text-[11px] text-emerald-400 hover:underline inline-flex items-center gap-1">
+                <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
+                Chụp bằng app Camera máy
+              </button>
+              <span class="text-slate-600">•</span>
+              <button id="btnPickGalleryFallback" type="button" class="text-[11px] text-sky-400 hover:underline inline-flex items-center gap-1">
+                <i data-lucide="image" class="w-3.5 h-3.5"></i>
+                Chọn từ thư viện
+              </button>
+            </div>
+            <p id="cameraErrorHint" class="text-[11px] text-amber-300 mt-3 max-w-xs hidden"></p>
+          </div>
+
+          <!-- Corner toggles when camera active -->
+          <div id="cameraControlsOverlay" class="absolute top-3 right-3 z-20 flex flex-col gap-2 hidden">
+            <button id="btnToggleAutoScan" type="button" title="Tự động chụp khi giữ yên" class="w-9 h-9 rounded-full bg-slate-900/75 backdrop-blur border border-slate-700 text-slate-200 flex items-center justify-center hover:bg-slate-800">
+              <i data-lucide="zap" class="w-4 h-4"></i>
+            </button>
+            <button id="btnSwitchCamera" type="button" title="Đổi camera" class="w-9 h-9 rounded-full bg-slate-900/75 backdrop-blur border border-slate-700 text-slate-200 flex items-center justify-center hover:bg-slate-800">
+              <i data-lucide="switch-camera" class="w-4 h-4"></i>
+            </button>
+            <button id="btnStopCamera" type="button" title="Tắt camera" class="w-9 h-9 rounded-full bg-slate-900/75 backdrop-blur border border-slate-700 text-rose-300 flex items-center justify-center hover:bg-slate-800">
+              <i data-lucide="video-off" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Bottom Shutter Control Bar -->
+        <div class="bg-slate-900 border-t border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+          <button id="btnUploadGallery" type="button" class="flex flex-col items-center justify-center gap-1 text-slate-300 hover:text-white min-w-[60px] py-1">
+            <div class="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center">
+              <i data-lucide="image-plus" class="w-5 h-5"></i>
+            </div>
+            <span class="text-[10px] font-medium">Tải ảnh</span>
+          </button>
+
+          <!-- Main Shutter Button -->
+          <button id="btnCapture" type="button" class="shutter-btn relative w-[72px] h-[72px] rounded-full bg-white/95 border-4 border-emerald-400 shadow-lg shadow-emerald-500/25 flex items-center justify-center group" aria-label="Quét tài liệu">
+            <span class="w-[54px] h-[54px] rounded-full bg-emerald-500 group-hover:bg-emerald-400 flex items-center justify-center text-slate-950 font-bold text-[11px] tracking-tight">
+              SCAN
+            </span>
+          </button>
+
+          <button id="btnLastScanThumb" type="button" class="flex flex-col items-center justify-center gap-1 text-slate-300 hover:text-white min-w-[60px] py-1">
+            <div class="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center relative">
+              <i id="lastScanPlaceholderIcon" data-lucide="layers" class="w-5 h-5 text-slate-400"></i>
+              <img id="lastScanImg" alt="Ảnh quét gần nhất" class="w-full h-full object-cover hidden" />
+              <span id="lastScanBadge" class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold flex items-center justify-center hidden">0</span>
+            </div>
+            <span class="text-[10px] font-medium">Thư mục</span>
+          </button>
+        </div>
+
+        <!-- Compact Quick Tips Bar -->
+        <div class="bg-slate-950 px-3 py-2 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-900">
+          <span class="flex items-center gap-1.5">
+            <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-400 shrink-0"></i>
+            Tự động cắt sạch viền nền
+          </span>
+          <label class="flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="autoCaptureToggle" type="checkbox" class="accent-emerald-500 w-3.5 h-3.5 rounded" />
+            <span>Tự chụp khi khớp</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- VIEW 2: CROP & RECTIFY EDITOR -->
+      <section id="viewEditor" class="hidden flex-col flex-1 bg-slate-950">
+        <div class="bg-slate-900 border-b border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
+          <button id="btnCancelEdit" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1">
+            <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
+            Chụp lại
+          </button>
+          <span id="editorStepLabel" class="text-xs font-semibold text-white">Kéo 4 góc tài liệu</span>
+          <button id="btnAutoDetectAgain" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 flex items-center gap-1">
+            <i data-lucide="wand-2" class="w-3.5 h-3.5"></i>
+            Tự dò
+          </button>
+        </div>
+
+        <!-- Step 1: Draggable Corner Canvas -->
+        <div id="editorCropStage" class="flex-1 flex flex-col items-center justify-center p-3 bg-black/90 relative">
+          <canvas id="cropCanvas" class="max-w-full max-h-[55vh] touch-none rounded-lg shadow-2xl border border-slate-800"></canvas>
+          <p class="text-[11px] text-slate-400 mt-2 text-center">
+            Chạm và kéo 4 điểm góc xanh nếu cần chỉnh lại mép giấy.
+          </p>
+          <div class="flex items-center gap-3 mt-2 text-[11px]">
+            <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input id="safeMarginCheck" type="checkbox" checked class="accent-emerald-500 w-3.5 h-3.5" />
+              <span>Tự động cắt sạch viền nền ngoài mép giấy</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Step 2: Rectified Preview & Filter Stage -->
+        <div id="editorPreviewStage" class="hidden flex-1 flex-col items-center justify-center p-3 bg-slate-900/60">
+          <div class="bg-white p-1.5 rounded-lg shadow-2xl max-w-full max-h-[52vh] flex items-center justify-center overflow-hidden">
+            <canvas id="resultCanvas" class="max-w-full max-h-[49vh] object-contain rounded"></canvas>
+          </div>
+
+          <!-- Filter Chips -->
+          <div class="w-full mt-3 flex items-center justify-center gap-1.5 flex-wrap">
+            <button type="button" data-filter="magic" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-emerald-500 text-slate-950 border-emerald-400">Rõ nét (Khuyên dùng)</button>
+            <button type="button" data-filter="bw" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700">Trắng đen</button>
+            <button type="button" data-filter="gray" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700">Thang xám</button>
+            <button type="button" data-filter="original" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700">Màu gốc</button>
+          </div>
+
+          <!-- Rotation & Brightness Controls -->
+          <div class="w-full max-w-md mt-2.5 px-2 flex items-center gap-3">
+            <button id="btnRotatePreview" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1 shrink-0 hover:bg-slate-700">
+              <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+              Xoay 90°
+            </button>
+            <div class="flex-1 flex items-center gap-2">
+              <i data-lucide="sun" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+              <input id="brightnessSlider" type="range" min="-40" max="60" value="10" class="w-full accent-emerald-500" />
+            </div>
+            <div class="flex-1 flex items-center gap-2">
+              <i data-lucide="contrast" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+              <input id="contrastSlider" type="range" min="-30" max="80" value="25" class="w-full accent-emerald-500" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Editor Bottom Actions -->
+        <div class="bg-slate-900 border-t border-slate-800 p-3 flex items-center gap-2">
+          <button id="btnBackToCrop" type="button" class="hidden flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200">
+            Chỉnh lại góc
+          </button>
+          <button id="btnApplyCrop" type="button" class="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5">
+            <i data-lucide="crop" class="w-4 h-4"></i>
+            Căn chỉnh vuông góc
+          </button>
+          <button id="btnSaveScan" type="button" class="hidden flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5">
+            <i data-lucide="check" class="w-4 h-4"></i>
+            Lưu vào thư mục
+          </button>
+        </div>
+      </section>
+
+      <!-- VIEW 3: FOLDERS LIST -->
+      <section id="viewFolders" class="hidden flex-col flex-1 p-3 gap-3 bg-slate-950">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-semibold text-white">Thư mục tài liệu</h2>
+            <p class="text-[11px] text-slate-400">Chọn thư mục để xem thứ tự trang &amp; xuất PDF khổ A4</p>
+          </div>
+          <button id="btnCreateFolderMain" type="button" class="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shrink-0">
+            <i data-lucide="folder-plus" class="w-4 h-4"></i>
+            <span>Thư mục mới</span>
+          </button>
+        </div>
+
+        <div id="foldersListContainer" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"></div>
+      </section>
+
+      <!-- VIEW 4: FOLDER DETAIL & EXPORT PDF -->
+      <section id="viewFolderDetail" class="hidden flex-col flex-1 bg-slate-950">
+        <div class="bg-slate-900 border-b border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <button id="btnBackToFolders" type="button" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 shrink-0">
+              <i data-lucide="arrow-left" class="w-4 h-4"></i>
+            </button>
+            <div class="min-w-0">
+              <h2 id="detailFolderName" class="text-sm font-semibold text-white truncate">Thư mục</h2>
+              <p id="detailFolderMeta" class="text-[11px] text-slate-400">0 trang</p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="btnRenameFolder" type="button" title="Đổi tên thư mục" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
+              <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+            </button>
+            <button id="btnDeleteFolder" type="button" title="Xóa thư mục" class="p-2 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-rose-400 border border-slate-700">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Export PDF Action Banner -->
+        <div class="bg-gradient-to-r from-emerald-950/70 to-slate-900 border-b border-emerald-500/20 px-3 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+              <i data-lucide="file-text" class="w-4 h-4"></i>
+              <span>Xuất PDF khổ A4</span>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-0.5 truncate">Gộp toàn bộ theo đúng thứ tự 1 → N</p>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="btnScanIntoFolder" type="button" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white flex items-center gap-1">
+              <i data-lucide="camera" class="w-3.5 h-3.5 text-emerald-400"></i>
+              Quét thêm
+            </button>
+            <button id="btnOpenExportModal" type="button" class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-emerald-500/20">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              Xuất PDF
+            </button>
+          </div>
+        </div>
+
+        <!-- Ordered Pages Grid -->
+        <div class="p-3 flex-1">
+          <div id="folderPagesGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+          <div id="emptyFolderState" class="hidden flex-col items-center justify-center py-12 text-center">
+            <div class="w-14 h-14 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+              <i data-lucide="file-scan" class="w-7 h-7 text-slate-500"></i>
+            </div>
+            <p class="text-sm font-medium text-slate-300">Thư mục chưa có tài liệu</p>
+            <p class="text-xs text-slate-500 mt-1 mb-4">Ấn nút bên dưới để bắt đầu quét vào thư mục này.</p>
+            <button id="btnEmptyScanNow" type="button" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5">
+              <i data-lucide="camera" class="w-4 h-4"></i>
+              Quét tài liệu ngay
+            </button>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Bottom Navigation Bar -->
+    <nav id="bottomNav" class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-2xl z-30 bg-slate-900/95 backdrop-blur border-t border-slate-800 flex items-center justify-around pt-1.5 safe-pb">
+      <button type="button" data-nav="scanner" class="nav-btn flex-1 flex flex-col items-center gap-0.5 py-1 text-emerald-400">
+        <i data-lucide="scan-line" class="w-5 h-5"></i>
+        <span class="text-[11px] font-medium">Scan</span>
+      </button>
+      <button type="button" data-nav="folders" class="nav-btn flex-1 flex flex-col items-center gap-0.5 py-1 text-slate-400 hover:text-slate-200 relative">
+        <i data-lucide="folders" class="w-5 h-5"></i>
+        <span class="text-[11px] font-medium">Thư mục</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL: Create / Rename Folder -->
+  <div id="modalFolder" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-4 shadow-2xl">
+      <h3 id="modalFolderTitle" class="text-sm font-semibold text-white mb-1">Tạo thư mục mới</h3>
+      <p class="text-xs text-slate-400 mb-3">Đặt tên thư mục để lưu nhóm tài liệu cần gộp PDF.</p>
+      <input id="modalFolderInput" type="text" placeholder="Ví dụ: Hop dong thang 12, Hoa don..." maxlength="60"
+        class="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+      <div class="flex items-center justify-end gap-2 mt-4">
+        <button id="btnCancelFolderModal" type="button" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200">Hủy</button>
+        <button id="btnConfirmFolderModal" type="button" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950">Lưu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Export PDF Options -->
+  <div id="modalExport" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-4 shadow-2xl">
+      <div class="flex items-center gap-2 mb-3">
+        <div class="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center">
+          <i data-lucide="file-down" class="w-4 h-4 text-emerald-400"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-semibold text-white">Xuất file PDF khổ A4</h3>
+          <p id="exportModalSummary" class="text-[11px] text-slate-400">0 trang • Theo đúng thứ tự scan</p>
+        </div>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="block text-[11px] text-slate-300 font-medium mb-1">Tên file PDF</label>
+          <div class="flex items-center bg-slate-950 border border-slate-700 rounded-xl overflow-hidden focus-within:ring-2 focus-within:ring-emerald-500">
+            <input id="exportFileName" type="text" class="flex-1 bg-transparent px-3 py-2 text-xs text-white focus:outline-none" />
+            <span class="px-2.5 text-xs text-slate-500">.pdf</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] text-slate-300 font-medium mb-1">Khổ giấy</label>
+            <select id="exportPageSize" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <option value="a4" selected>A4 (Mặc định)</option>
+              <option value="letter">Letter</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-300 font-medium mb-1">Chất lượng ảnh</label>
+            <select id="exportQuality" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <option value="0.92" selected>Rõ nét (Khuyên dùng)</option>
+              <option value="0.80">Tiêu chuẩn</option>
+              <option value="0.65">Nhẹ (Dễ gửi mail)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+          <input id="exportAutoRotate" type="checkbox" checked class="accent-emerald-500 w-3.5 h-3.5" />
+          <span>Tự xoay trang ngang/dọc khớp từng tài liệu</span>
+        </label>
+
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input id="exportAddMargin" type="checkbox" checked class="accent-emerald-500 w-3.5 h-3.5" />
+          <span>Thêm viền trắng nhỏ (6mm) để in không mất mép</span>
+        </label>
+      </div>
+
+      <div id="exportProgressWrap" class="hidden mt-3">
+        <div class="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+          <div id="exportProgressBar" class="h-full bg-emerald-500 transition-all duration-150" style="width: 0%"></div>
+        </div>
+        <p id="exportProgressText" class="text-[11px] text-emerald-300 mt-1 text-center">Đang tạo PDF...</p>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 mt-4">
+        <button id="btnCancelExport" type="button" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200">Hủy</button>
+        <button id="btnConfirmExport" type="button" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 flex items-center gap-1.5">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          Xuất PDF ngay
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Confirm Delete -->
+  <div id="modalConfirm" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-4 shadow-2xl">
+      <h3 id="modalConfirmTitle" class="text-sm font-semibold text-white mb-1">Xác nhận xóa</h3>
+      <p id="modalConfirmMessage" class="text-xs text-slate-300 mb-4">Bạn có chắc chắn muốn thực hiện thao tác này?</p>
+      <div class="flex items-center justify-end gap-2">
+        <button id="btnCancelConfirm" type="button" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200">Hủy</button>
+        <button id="btnOkConfirm" type="button" class="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-xs font-semibold text-white">Xóa</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Lightbox Preview Page -->
+  <div id="modalPagePreview" class="hidden fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex flex-col p-3">
+    <div class="flex items-center justify-between mb-2">
+      <span id="previewPageTitle" class="text-xs font-semibold text-white">Trang 1</span>
+      <button id="btnClosePreview" type="button" class="p-2 rounded-full bg-slate-800 text-white hover:bg-slate-700">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+    <div class="flex-1 flex items-center justify-center overflow-auto">
+      <img id="previewPageImg" alt="Xem trước trang" class="max-w-full max-h-[82vh] object-contain rounded-lg shadow-2xl bg-white" />
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-xl bg-slate-900/95 border border-emerald-500/40 text-xs font-medium text-white shadow-xl pointer-events-none opacity-0 transition-opacity duration-200 whitespace-nowrap"></div>
+
+  <script>
+    /* =====================================================================
+       DocScan A4 — Pure JS Document Edge Detection, Perspective Rectification,
+       IndexedDB Folder Storage & Multi-page A4 PDF Export
+    ===================================================================== */
+
+    const DB_NAME = 'docscan_a4_db_v1';
+    const DB_VERSION = 1;
+    const STORE_FOLDERS = 'folders';
+    const STORE_PAGES = 'pages';
+
+    // App State
+    const state = {
+      db: null,
+      folders: [],
+      pages: [], // All pages loaded sorted by createdAt/order
+      activeFolderId: null,
+      detailFolderId: null,
+      currentView: 'scanner', // 'scanner' | 'editor' | 'folders' | 'detail'
+      cameraStream: null,
+      cameraFacing: 'environment',
+      detectLoopId: null,
+      lastDetectedQuad: null, // normalized 0..1 [{x,y}x4] TL, TR, BR, BL
+      stableFrames: 0,
+      autoCaptureEnabled: false,
+      lastAutoCaptureAt: 0,
+      // Editor state
+      sourceImageCanvas: null, // full-res captured image canvas
+      cropCorners: [], // normalized 0..1 [{x,y}x4] TL, TR, BR, BL
+      draggingCornerIdx: -1,
+      editorStep: 'crop', // 'crop' | 'preview'
+      rectifiedCanvas: null, // warped upright canvas before filter
+      filteredCanvas: null, // after filter & rotation
+      currentFilter: 'magic',
+      previewRotation: 0, // 0, 90, 180, 270
+      // Pending modal callbacks
+      folderModalMode: 'create', // 'create' | 'rename'
+      folderModalTargetId: null,
+      confirmCallback: null,
+      // Batch gallery queue
+      pendingFilesQueue: [],
+    };
+
+    // DOM Helpers
+    const $ = (id) => document.getElementById(id);
+
+    function refreshIcons() {
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+
+    let toastTimer = null;
+    function showToast(message, type = 'success') {
+      const el = $('toast');
+      el.textContent = message;
+      el.className = 'fixed top-16 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-xl text-xs font-medium shadow-xl pointer-events-none transition-opacity duration-200 max-w-[90vw] truncate ' +
+        (type === 'error'
+          ? 'bg-rose-950/95 border border-rose-500/50 text-rose-100'
+          : type === 'info'
+          ? 'bg-slate-900/95 border border-sky-500/40 text-sky-100'
+          : 'bg-slate-900/95 border border-emerald-500/50 text-emerald-100');
+      el.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.opacity = '0'; }, 2400);
+    }
+
+    function uid(prefix = 'id') {
+      return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+    }
+
+    function formatDateShort(ts) {
+      const d = new Date(ts);
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return `${dd}/${mm} ${hh}:${mi}`;
+    }
+
+    /* =====================================================================
+       STORAGE LAYER (IndexedDB with seamless in-memory fallback)
+    ===================================================================== */
+    function openDB() {
+      return new Promise((resolve) => {
+        if (!window.indexedDB) {
+          resolve(null);
+          return;
+        }
+        try {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = (e) => {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains(STORE_FOLDERS)) {
+              db.createObjectStore(STORE_FOLDERS, { keyPath: 'id' });
+            }
+            if (!db.objectStoreNames.contains(STORE_PAGES)) {
+              const store = db.createObjectStore(STORE_PAGES, { keyPath: 'id' });
+              store.createIndex('folderId', 'folderId', { unique: false });
+            }
+          };
+          req.onsuccess = (e) => resolve(e.target.result);
+          req.onerror = () => resolve(null);
+        } catch (err) {
+          resolve(null);
+        }
+      });
+    }
+
+    function idbGetAll(storeName) {
+      return new Promise((resolve) => {
+        if (!state.db) { resolve([]); return; }
+        try {
+          const tx = state.db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => resolve([]);
+        } catch { resolve([]); }
+      });
+    }
+
+    function idbPut(storeName, item) {
+      return new Promise((resolve) => {
+        if (!state.db) { resolve(true); return; }
+        try {
+          const tx = state.db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).put(item);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch { resolve(false); }
+      });
+    }
+
+    function idbDelete(storeName, key) {
+      return new Promise((resolve) => {
+        if (!state.db) { resolve(true); return; }
+        try {
+          const tx = state.db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).delete(key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch { resolve(false); }
+      });
+    }
+
+    async function initStorage() {
+      state.db = await openDB();
+      const [folders, pages] = await Promise.all([
+        idbGetAll(STORE_FOLDERS),
+        idbGetAll(STORE_PAGES),
+      ]);
+      state.folders = folders.sort((a, b) => b.createdAt - a.createdAt);
+      state.pages = pages.sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+
+      if (state.folders.length === 0) {
+        const defaultFolder = {
+          id: uid('fld'),
+          name: 'Tài liệu chung',
+          createdAt: Date.now(),
+        };
+        state.folders.push(defaultFolder);
+        await idbPut(STORE_FOLDERS, defaultFolder);
+      }
+
+      try {
+        const savedActive = localStorage.getItem('docscan_active_folder');
+        if (savedActive && state.folders.some((f) => f.id === savedActive)) {
+          state.activeFolderId = savedActive;
+        } else {
+          state.activeFolderId = state.folders[0].id;
+        }
+      } catch {
+        state.activeFolderId = state.folders[0].id;
+      }
+
+      renderFolderSelect();
+      updateLastScanThumb();
+    }
+
+    function getPagesInFolder(folderId) {
+      return state.pages
+        .filter((p) => p.folderId === folderId)
+        .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt));
+    }
+
+    function setActiveFolder(folderId) {
+      if (!state.folders.some((f) => f.id === folderId)) return;
+      state.activeFolderId = folderId;
+      try { localStorage.setItem('docscan_active_folder', folderId); } catch {}
+      renderFolderSelect();
+      updateLastScanThumb();
+    }
+
+    /* =====================================================================
+       NAVIGATION & VIEW SWITCHING
+    ===================================================================== */
+    function switchView(viewName) {
+      state.currentView = viewName;
+      $('viewScanner').classList.toggle('hidden', viewName !== 'scanner');
+      $('viewScanner').classList.toggle('flex', viewName === 'scanner');
+      $('viewEditor').classList.toggle('hidden', viewName !== 'editor');
+      $('viewEditor').classList.toggle('flex', viewName === 'editor');
+      $('viewFolders').classList.toggle('hidden', viewName !== 'folders');
+      $('viewFolders').classList.toggle('flex', viewName === 'folders');
+      $('viewFolderDetail').classList.toggle('hidden', viewName !== 'detail');
+      $('viewFolderDetail').classList.toggle('flex', viewName === 'detail');
+
+      // Highlight bottom nav
+      document.querySelectorAll('.nav-btn').forEach((btn) => {
+        const target = btn.dataset.nav;
+        const isActive = (target === 'scanner' && (viewName === 'scanner' || viewName === 'editor')) ||
+                         (target === 'folders' && (viewName === 'folders' || viewName === 'detail'));
+        btn.classList.toggle('text-emerald-400', isActive);
+        btn.classList.toggle('text-slate-400', !isActive);
+      });
+
+      if (viewName === 'folders') {
+        renderFoldersList();
+      } else if (viewName === 'detail') {
+        renderFolderDetail();
+      } else if (viewName === 'scanner') {
+        renderFolderSelect();
+        updateLastScanThumb();
+        if (state.cameraStream) {
+          startDetectionLoop();
+        }
+      }
+      refreshIcons();
+    }
+
+    function renderFolderSelect() {
+      const sel = $('activeFolderSelect');
+      sel.innerHTML = '';
+      state.folders.forEach((f) => {
+        const count = getPagesInFolder(f.id).length;
+        const opt = document.createElement('option');
+        opt.value = f.id;
+        opt.textContent = `${f.name} (${count} trang)`;
+        if (f.id === state.activeFolderId) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      const activeCount = getPagesInFolder(state.activeFolderId).length;
+      $('activeFolderCount').textContent = String(activeCount);
+    }
+
+    function updateLastScanThumb() {
+      const list = getPagesInFolder(state.activeFolderId);
+      const img = $('lastScanImg');
+      const icon = $('lastScanPlaceholderIcon');
+      const badge = $('lastScanBadge');
+      if (list.length > 0) {
+        const latest = list[list.length - 1];
+        img.src = latest.thumbUrl || latest.dataUrl;
+        img.classList.remove('hidden');
+        icon.classList.add('hidden');
+        badge.textContent = String(list.length);
+        badge.classList.remove('hidden');
+      } else {
+        img.classList.add('hidden');
+        icon.classList.remove('hidden');
+        badge.classList.add('hidden');
+      }
+    }
+
+    /* =====================================================================
+       CAMERA & REAL-TIME DOCUMENT EDGE DETECTION
+    ===================================================================== */
+    async function startCamera() {
+      $('cameraErrorHint').classList.add('hidden');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        $('cameraErrorHint').textContent = 'Trình duyệt không hỗ trợ mở camera trực tiếp. Bạn có thể bấm "Chụp bằng app Camera máy" hoặc "Quét thử mẫu".';
+        $('cameraErrorHint').classList.remove('hidden');
+        return;
+      }
+      stopCamera();
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: state.cameraFacing },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        });
+        state.cameraStream = stream;
+        const video = $('cameraVideo');
+        video.srcObject = stream;
+        await video.play();
+        $('cameraFallbackPanel').classList.add('hidden');
+        $('cameraControlsOverlay').classList.remove('hidden');
+        $('detectStatusBadge').classList.remove('hidden');
+        startDetectionLoop();
+        showToast('Đã bật camera — Đưa tài liệu vào khung hình', 'info');
+      } catch (err) {
+        $('cameraErrorHint').textContent = 'Không thể truy cập camera (chưa cấp quyền hoặc thiết bị không có camera). Hãy dùng "Chụp bằng app Camera máy", "Chọn từ thư viện" hoặc "Quét thử mẫu".';
+        $('cameraErrorHint').classList.remove('hidden');
+      }
+    }
+
+    function stopCamera() {
+      if (state.detectLoopId) {
+        cancelAnimationFrame(state.detectLoopId);
+        state.detectLoopId = null;
+      }
+      if (state.cameraStream) {
+        state.cameraStream.getTracks().forEach((t) => t.stop());
+        state.cameraStream = null;
+      }
+      const video = $('cameraVideo');
+      video.srcObject = null;
+      $('cameraFallbackPanel').classList.remove('hidden');
+      $('cameraControlsOverlay').classList.add('hidden');
+      $('detectStatusBadge').classList.add('hidden');
+      const canvas = $('overlayCanvas');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      updateDetectBadge(false, 'Sẵn sàng quét tài liệu');
+    }
+
+    function updateDetectBadge(detected, text) {
+      const dot = $('detectDot');
+      const label = $('detectStatusText');
+      label.textContent = text;
+      if (detected) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400 scan-pulse';
+      }
+    }
+
+    // Offscreen canvas for fast edge/quad detection
+    const detectWorkCanvas = document.createElement('canvas');
+    const detectWorkCtx = detectWorkCanvas.getContext('2d', { willReadFrequently: true });
+    let lastDetectRun = 0;
+
+    function startDetectionLoop() {
+      if (state.detectLoopId) cancelAnimationFrame(state.detectLoopId);
+      const video = $('cameraVideo');
+      const overlay = $('overlayCanvas');
+      const ctx = overlay.getContext('2d');
+
+      const tick = (now) => {
+        if (!state.cameraStream || state.currentView !== 'scanner') return;
+
+        const rect = $('viewfinderStage').getBoundingClientRect();
+        const cw = Math.max(300, Math.round(rect.width));
+        const ch = Math.max(300, Math.round(rect.height));
+        if (overlay.width !== cw || overlay.height !== ch) {
+          overlay.width = cw;
+          overlay.height = ch;
+        }
+
+        if (video.readyState >= 2) {
+          // Draw video frame covering canvas (object-cover math)
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          const vRatio = vw / vh;
+          const cRatio = cw / ch;
+          let sx = 0, sy = 0, sw = vw, sh = vh;
+          if (vRatio > cRatio) {
+            sw = vh * cRatio;
+            sx = (vw - sw) / 2;
+          } else {
+            sh = vw / cRatio;
+            sy = (vh - sh) / 2;
+          }
+          ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
+
+          // Run edge detector ~12 fps for smoothness and low battery use
+          if (now - lastDetectRun > 85) {
+            lastDetectRun = now;
+            const prev = state.lastDetectedQuad;
+            const found = detectDocumentQuad(overlay);
+            if (found) {
+              // Smooth corner jitter
+              if (prev) {
+                state.lastDetectedQuad = found.map((pt, i) => ({
+                  x: prev[i].x * 0.55 + pt.x * 0.45,
+                  y: prev[i].y * 0.55 + pt.y * 0.45,
+                }));
+                const moveDist = found.reduce((s, pt, i) => s + Math.hypot(pt.x - prev[i].x, pt.y - prev[i].y), 0);
+                if (moveDist < 0.045) state.stableFrames++;
+                else state.stableFrames = 0;
+              } else {
+                state.lastDetectedQuad = found;
+                state.stableFrames = 0;
+              }
+              updateDetectBadge(true, state.autoCaptureEnabled && state.stableFrames > 4 ? 'Giữ yên... sắp tự chụp' : 'Đã nhận dạng góc cạnh tài liệu');
+
+              if (state.autoCaptureEnabled && state.stableFrames >= 10 && now - state.lastAutoCaptureAt > 2500) {
+                state.lastAutoCaptureAt = now;
+                state.stableFrames = 0;
+                captureFromCamera();
+                return;
+              }
+            } else {
+              state.stableFrames = 0;
+              state.lastDetectedQuad = null;
+              updateDetectBadge(false, 'Đưa toàn bộ tờ giấy vào khung...');
+            }
+          }
+
+          // Draw live quadrilateral guide
+          if (state.lastDetectedQuad) {
+            drawQuadOverlay(ctx, cw, ch, state.lastDetectedQuad, '#10b981');
+          } else {
+            // Subtle framing guide corners
+            drawIdleGuide(ctx, cw, ch);
+          }
+        }
+        state.detectLoopId = requestAnimationFrame(tick);
+      };
+      state.detectLoopId = requestAnimationFrame(tick);
+    }
+
+    function drawIdleGuide(ctx, w, h) {
+      const mx = w * 0.12;
+      const my = h * 0.12;
+      const len = Math.min(w, h) * 0.08;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      const corners = [
+        [mx, my, 1, 1],
+        [w - mx, my, -1, 1],
+        [w - mx, h - my, -1, -1],
+        [mx, h - my, 1, -1],
+      ];
+      corners.forEach(([x, y, dx, dy]) => {
+        ctx.beginPath();
+        ctx.moveTo(x + dx * len, y);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x, y + dy * len);
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    function drawQuadOverlay(ctx, w, h, quad, color) {
+      const pts = quad.map((p) => ({ x: p.x * w, y: p.y * h }));
+      ctx.save();
+      // Semi-transparent fill
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(pts[1].x, pts[1].y);
+      ctx.lineTo(pts[2].x, pts[2].y);
+      ctx.lineTo(pts[3].x, pts[3].y);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
+      ctx.fill();
+
+      // Glowing border
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+      ctx.stroke();
+
+      // Corner dots
+      ctx.shadowBlur = 0;
+      pts.forEach((p) => {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    /**
+     * Lightweight Pure-JS Document Quadrilateral Detector
+     * Detects bright/paper region relative to surrounding background, finds largest
+     * connected component, extracts convex hull / 4 extreme corners (TL, TR, BR, BL).
+     * Returns normalized [{x,y}x4] or null if no confident document is found.
+     */
+    function convexHullPoints(points) {
+      if (points.length <= 3) return points;
+      const pts = [...points].sort((a, b) => a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]);
+      const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+      const lower = [];
+      for (const p of pts) {
+        while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+        lower.push(p);
+      }
+      const upper = [];
+      for (let i = pts.length - 1; i >= 0; i--) {
+        const p = pts[i];
+        while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+        upper.push(p);
+      }
+      lower.pop();
+      upper.pop();
+      return lower.concat(upper);
+    }
+
+    function fitLineTLS(pts) {
+      // Total Least Squares line: nx * x + ny * y + c = 0 (unit normal)
+      if (!pts || pts.length < 3) return null;
+      let mx = 0, my = 0;
+      for (let i = 0; i < pts.length; i++) { mx += pts[i][0]; my += pts[i][1]; }
+      mx /= pts.length; my /= pts.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const dx = pts[i][0] - mx;
+        const dy = pts[i][1] - my;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+      }
+      // Angle of eigenvector for smallest eigenvalue of covariance matrix
+      const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      // Normal is perpendicular to principal direction
+      const nx = -Math.sin(theta);
+      const ny = Math.cos(theta);
+      const c = -(nx * mx + ny * my);
+      return { nx, ny, c };
+    }
+
+    function intersectLines(l1, l2) {
+      if (!l1 || !l2) return null;
+      const det = l1.nx * l2.ny - l2.nx * l1.ny;
+      if (Math.abs(det) < 1e-6) return null;
+      const x = (l1.ny * l2.c - l2.ny * l1.c) / det;
+      const y = (l2.nx * l1.c - l1.nx * l2.c) / det;
+      return { x, y };
+    }
+
+    function distPointToSegment(px, py, ax, ay, bx, by) {
+      const dx = bx - ax, dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-6) return { dist: Math.hypot(px - ax, py - ay), t: 0 };
+      const t = ((px - ax) * dx + (py - ay) * dy) / lenSq;
+      const tc = Math.max(0, Math.min(1, t));
+      return { dist: Math.hypot(px - (ax + tc * dx), py - (ay + tc * dy)), t };
+    }
+
+    function refineQuadByEdgeLines(boundaryPts, roughQuad, targetW, targetH) {
+      // roughQuad is ordered [TL, TR, BR, BL] in pixel coordinates
+      const sideBuckets = [[], [], [], []];
+      for (let i = 0; i < boundaryPts.length; i++) {
+        const px = boundaryPts[i][0], py = boundaryPts[i][1];
+        let bestSide = -1, bestDist = Infinity, bestT = 0;
+        for (let s = 0; s < 4; s++) {
+          const a = roughQuad[s];
+          const b = roughQuad[(s + 1) % 4];
+          const r = distPointToSegment(px, py, a[0], a[1], b[0], b[1]);
+          if (r.dist < bestDist) {
+            bestDist = r.dist;
+            bestSide = s;
+            bestT = r.t;
+          }
+        }
+        // Keep central 76% of each straight edge to ignore corner rounding/fingers/shadows
+        if (bestSide >= 0 && bestT >= 0.12 && bestT <= 0.88 && bestDist <= Math.max(targetW, targetH) * 0.08) {
+          sideBuckets[bestSide].push(boundaryPts[i]);
+        }
+      }
+
+      // Robust two-pass fit (reject outliers far from initial line)
+      const lines = sideBuckets.map((pts) => {
+        let l = fitLineTLS(pts);
+        if (!l) return null;
+        const inliers = pts.filter((p) => Math.abs(l.nx * p[0] + l.ny * p[1] + l.c) <= 2.8);
+        if (inliers.length >= 6) l = fitLineTLS(inliers);
+        return l;
+      });
+
+      if (lines.some((l) => !l)) return null;
+
+      // Intersect consecutive edges: (side3 ∩ side0)=TL, (side0 ∩ side1)=TR, (side1 ∩ side2)=BR, (side2 ∩ side3)=BL
+      const rawCorners = [
+        intersectLines(lines[3], lines[0]),
+        intersectLines(lines[0], lines[1]),
+        intersectLines(lines[1], lines[2]),
+        intersectLines(lines[2], lines[3]),
+      ];
+
+      if (rawCorners.some((c) => !c)) return null;
+      // Sanity bounds (don't allow wild intersections far outside frame)
+      if (rawCorners.some((c) => c.x < -targetW * 0.15 || c.x > targetW * 1.15 || c.y < -targetH * 0.15 || c.y > targetH * 1.15)) {
+        return null;
+      }
+
+      return rawCorners.map((c) => ({
+        x: Math.max(0, Math.min(1, c.x / targetW)),
+        y: Math.max(0, Math.min(1, c.y / targetH)),
+      }));
+    }
+
+    function detectDocumentQuad(sourceCanvas) {
+      const targetW = 200;
+      const aspect = sourceCanvas.height / Math.max(1, sourceCanvas.width);
+      const targetH = Math.max(110, Math.round(targetW * aspect));
+      detectWorkCanvas.width = targetW;
+      detectWorkCanvas.height = targetH;
+      detectWorkCtx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
+
+      const imgData = detectWorkCtx.getImageData(0, 0, targetW, targetH);
+      const data = imgData.data;
+      const total = targetW * targetH;
+      const gray = new Uint8Array(total);
+      const sat = new Uint8Array(total);
+
+      let sumGray = 0;
+      for (let i = 0; i < total; i++) {
+        const r = data[i * 4];
+        const g = data[i * 4 + 1];
+        const b = data[i * 4 + 2];
+        const l = (r * 0.299 + g * 0.587 + b * 0.114) | 0;
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        gray[i] = l;
+        sat[i] = mx === 0 ? 0 : Math.round(((mx - mn) * 255) / mx);
+        sumGray += l;
+      }
+
+      // Compute Otsu threshold to separate lighter paper from desk/background
+      const hist = new Uint32Array(256);
+      for (let i = 0; i < total; i++) hist[gray[i]]++;
+      let sumB = 0, wB = 0, varMax = 0, threshold = Math.round(sumGray / total);
+      for (let t = 0; t < 256; t++) {
+        wB += hist[t];
+        if (wB === 0) continue;
+        const wF = total - wB;
+        if (wF === 0) break;
+        sumB += t * hist[t];
+        const mB = sumB / wB;
+        const mF = (sumGray - sumB) / wF;
+        const v = wB * wF * (mB - mF) * (mB - mF);
+        if (v > varMax) {
+          varMax = v;
+          threshold = t;
+        }
+      }
+
+      // Build binary mask of paper-like pixels (bright & low saturation)
+      const mask = new Uint8Array(total);
+      const threshVal = Math.max(92, Math.min(210, threshold + 8));
+      for (let i = 0; i < total; i++) {
+        if (gray[i] >= threshVal && sat[i] < 88) {
+          mask[i] = 1;
+        }
+      }
+
+      // Morphological open (erode -> dilate) to remove desk speckles & thin noise bridges
+      const eroded = new Uint8Array(total);
+      for (let y = 1; y < targetH - 1; y++) {
+        for (let x = 1; x < targetW - 1; x++) {
+          const idx = y * targetW + x;
+          if (mask[idx] && mask[idx - 1] && mask[idx + 1] && mask[idx - targetW] && mask[idx + targetW]) {
+            eroded[idx] = 1;
+          }
+        }
+      }
+      const clean = new Uint8Array(total);
+      for (let y = 1; y < targetH - 1; y++) {
+        for (let x = 1; x < targetW - 1; x++) {
+          const idx = y * targetW + x;
+          if (eroded[idx] || eroded[idx - 1] || eroded[idx + 1] || eroded[idx - targetW] || eroded[idx + targetW]) {
+            clean[idx] = 1;
+          }
+        }
+      }
+
+      // Largest connected component BFS
+      const visited = new Uint8Array(total);
+      let bestCount = 0;
+      let bestPixels = [];
+      let bestCompId = 0;
+      const compMap = new Int32Array(total);
+      let curCompId = 0;
+      const queue = new Int32Array(total);
+
+      for (let y = 2; y < targetH - 2; y += 2) {
+        for (let x = 2; x < targetW - 2; x += 2) {
+          const start = y * targetW + x;
+          if (!clean[start] || visited[start]) continue;
+          curCompId++;
+          let head = 0, tail = 0;
+          queue[tail++] = start;
+          visited[start] = 1;
+          compMap[start] = curCompId;
+          const comp = [];
+
+          while (head < tail) {
+            const cur = queue[head++];
+            const cy = (cur / targetW) | 0;
+            const cx = cur - cy * targetW;
+            comp.push([cx, cy]);
+
+            const nb = [cur - 1, cur + 1, cur - targetW, cur + targetW];
+            for (let k = 0; k < 4; k++) {
+              const ni = nb[k];
+              if (ni >= 0 && ni < total && clean[ni] && !visited[ni]) {
+                visited[ni] = 1;
+                compMap[ni] = curCompId;
+                queue[tail++] = ni;
+              }
+            }
+          }
+
+          if (comp.length > bestCount) {
+            bestCount = comp.length;
+            bestPixels = comp;
+            bestCompId = curCompId;
+          }
+        }
+      }
+
+      const ratio = bestCount / total;
+      if (ratio < 0.11 || ratio > 0.95) {
+        return null;
+      }
+
+      // Extract outer boundary pixels of the winning paper component
+      const boundary = [];
+      for (let i = 0; i < bestPixels.length; i++) {
+        const x = bestPixels[i][0];
+        const y = bestPixels[i][1];
+        if (x <= 1 || y <= 1 || x >= targetW - 2 || y >= targetH - 2) {
+          boundary.push([x, y]);
+          continue;
+        }
+        const idx = y * targetW + x;
+        if (
+          compMap[idx - 1] !== bestCompId ||
+          compMap[idx + 1] !== bestCompId ||
+          compMap[idx - targetW] !== bestCompId ||
+          compMap[idx + targetW] !== bestCompId
+        ) {
+          boundary.push([x, y]);
+        }
+      }
+
+      const hull = convexHullPoints(boundary.length >= 20 ? boundary : bestPixels);
+      if (hull.length < 4) return null;
+
+      // Rough 4 corners from convex hull extreme projections
+      let tl = hull[0], br = hull[0], tr = hull[0], bl = hull[0];
+      let minSum = Infinity, maxSum = -Infinity, minDiff = Infinity, maxDiff = -Infinity;
+      for (let i = 0; i < hull.length; i++) {
+        const p = hull[i];
+        const sum = p[0] + p[1];
+        const diff = p[0] - p[1];
+        if (sum < minSum) { minSum = sum; tl = p; }
+        if (sum > maxSum) { maxSum = sum; br = p; }
+        if (diff > maxDiff) { maxDiff = diff; tr = p; }
+        if (diff < minDiff) { minDiff = diff; bl = p; }
+      }
+
+      const roughQuad = [tl, tr, br, bl];
+      // Refine exact straight paper edges via Total Least Squares + line intersection
+      let refinedNormQuad = refineQuadByEdgeLines(hull, roughQuad, targetW, targetH);
+      if (!refinedNormQuad) {
+        refinedNormQuad = [
+          { x: tl[0] / targetW, y: tl[1] / targetH },
+          { x: tr[0] / targetW, y: tr[1] / targetH },
+          { x: br[0] / targetW, y: br[1] / targetH },
+          { x: bl[0] / targetW, y: bl[1] / targetH },
+        ];
+      }
+
+      const ordered = orderQuadPoints(refinedNormQuad);
+      const area = polygonArea(ordered);
+      if (area < 0.09 || area > 0.96) return null;
+
+      // Slight inward hug (-0.005) so detected border never grabs table background slivers
+      return expandQuadMargin(ordered, -0.005);
+    }
+
+    function polygonArea(pts) {
+      let a = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const j = (i + 1) % pts.length;
+        a += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+      }
+      return Math.abs(a) * 0.5;
+    }
+
+    function orderQuadPoints(pts) {
+      const cx = pts.reduce((s, p) => s + p.x, 0) / 4;
+      const cy = pts.reduce((s, p) => s + p.y, 0) / 4;
+      const sorted = [...pts].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+      // Find top-left (smallest x + y) and rotate array so index 0 is TL -> TR -> BR -> BL
+      let tlIdx = 0;
+      let bestSum = Infinity;
+      for (let i = 0; i < 4; i++) {
+        const s = sorted[i].x + sorted[i].y;
+        if (s < bestSum) { bestSum = s; tlIdx = i; }
+      }
+      return [0, 1, 2, 3].map((k) => sorted[(tlIdx + k) % 4]);
+    }
+
+    function defaultInsetQuad() {
+      return [
+        { x: 0.08, y: 0.08 },
+        { x: 0.92, y: 0.08 },
+        { x: 0.92, y: 0.92 },
+        { x: 0.08, y: 0.92 },
+      ];
+    }
+
+    /* =====================================================================
+       PERSPECTIVE TRANSFORM (HOMOGRAPHY 3x3 + BILINEAR INTERPOLATION)
+    ===================================================================== */
+    function solveHomography(src, dst) {
+      // Solve 8x8 linear system for H mapping dst (u,v) -> src (x,y)
+      const A = [];
+      const b = [];
+      for (let i = 0; i < 4; i++) {
+        const dx = dst[i].x, dy = dst[i].y;
+        const sx = src[i].x, sy = src[i].y;
+        A.push([dx, dy, 1, 0, 0, 0, -dx * sx, -dy * sx]);
+        b.push(sx);
+        A.push([0, 0, 0, dx, dy, 1, -dx * sy, -dy * sy]);
+        b.push(sy);
+      }
+
+      // Gaussian elimination with partial pivoting
+      const n = 8;
+      for (let i = 0; i < n; i++) {
+        let maxRow = i;
+        for (let r = i + 1; r < n; r++) {
+          if (Math.abs(A[r][i]) > Math.abs(A[maxRow][i])) maxRow = r;
+        }
+        [A[i], A[maxRow]] = [A[maxRow], A[i]];
+        [b[i], b[maxRow]] = [b[maxRow], b[i]];
+
+        const pivot = A[i][i];
+        if (Math.abs(pivot) < 1e-10) return null;
+
+        for (let r = i + 1; r < n; r++) {
+          const factor = A[r][i] / pivot;
+          for (let c = i; c < n; c++) A[r][c] -= factor * A[i][c];
+          b[r] -= factor * b[i];
+        }
+      }
+
+      const h = new Array(n).fill(0);
+      for (let i = n - 1; i >= 0; i--) {
+        let sum = b[i];
+        for (let c = i + 1; c < n; c++) sum -= A[i][c] * h[c];
+        h[i] = sum / A[i][i];
+      }
+      return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+    }
+
+    function expandQuadMargin(quad, marginPct = 0.015) {
+      const cx = quad.reduce((s, p) => s + p.x, 0) / 4;
+      const cy = quad.reduce((s, p) => s + p.y, 0) / 4;
+      return quad.map((p) => {
+        const vx = p.x - cx;
+        const vy = p.y - cy;
+        const len = Math.hypot(vx, vy) || 1;
+        return {
+          x: Math.max(0, Math.min(1, p.x + (vx / len) * marginPct)),
+          y: Math.max(0, Math.min(1, p.y + (vy / len) * marginPct)),
+        };
+      });
+    }
+
+    function stripResidualBackgroundBorder(canvas) {
+      // Inspect outermost 4.5% edge strips on all 4 sides and trim dark/colored desk slivers
+      const w = canvas.width;
+      const h = canvas.height;
+      const ctx = canvas.getContext('2d');
+      const img = ctx.getImageData(0, 0, w, h);
+      const d = img.data;
+
+      // Sample interior reference paper brightness/saturation from inner frame ring (8%..18% inset)
+      let lumSamples = [];
+      let satSamples = [];
+      const xStart = Math.round(w * 0.10), xEnd = Math.round(w * 0.90);
+      const yStart = Math.round(h * 0.10), yEnd = Math.round(h * 0.90);
+      const stepX = Math.max(2, Math.round(w / 40));
+      const stepY = Math.max(2, Math.round(h / 40));
+      for (let y = yStart; y < yEnd; y += stepY) {
+        for (let x = xStart; x < xEnd; x += stepX) {
+          const i = (y * w + x) * 4;
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          lumSamples.push(0.299 * r + 0.587 * g + 0.114 * b);
+          satSamples.push(mx === 0 ? 0 : ((mx - mn) * 255) / mx);
+        }
+      }
+      lumSamples.sort((a, b) => a - b);
+      // Use 75th percentile as paper white reference (avoids dark text ink pulling reference down)
+      const paperLum = lumSamples[Math.floor(lumSamples.length * 0.75)] || 210;
+      const bgLumCutoff = Math.max(60, paperLum - 48);
+
+      const isRowBackground = (y) => {
+        let bgCount = 0, total = 0;
+        for (let x = Math.round(w * 0.08); x < Math.round(w * 0.92); x += 4) {
+          const i = (y * w + x) * 4;
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const sat = mx === 0 ? 0 : ((mx - mn) * 255) / mx;
+          if (lum < bgLumCutoff || sat > 92) bgCount++;
+          total++;
+        }
+        return total > 0 && bgCount / total > 0.35;
+      };
+
+      const isColBackground = (x) => {
+        let bgCount = 0, total = 0;
+        for (let y = Math.round(h * 0.08); y < Math.round(h * 0.92); y += 4) {
+          const i = (y * w + x) * 4;
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const sat = mx === 0 ? 0 : ((mx - mn) * 255) / mx;
+          if (lum < bgLumCutoff || sat > 92) bgCount++;
+          total++;
+        }
+        return total > 0 && bgCount / total > 0.35;
+      };
+
+      const maxTrimY = Math.round(h * 0.05);
+      const maxTrimX = Math.round(w * 0.05);
+      let top = 0, bottom = h - 1, left = 0, right = w - 1;
+
+      while (top < maxTrimY && isRowBackground(top)) top++;
+      while (bottom > h - 1 - maxTrimY && isRowBackground(bottom)) bottom--;
+      while (left < maxTrimX && isColBackground(left)) left++;
+      while (right > w - 1 - maxTrimX && isColBackground(right)) right--;
+
+      // Add a tiny 2px safety shave inside trimmed edges so anti-aliased dark fringe disappears
+      if (top > 0) top = Math.min(maxTrimY, top + 2);
+      if (bottom < h - 1) bottom = Math.max(h - 1 - maxTrimY, bottom - 2);
+      if (left > 0) left = Math.min(maxTrimX, left + 2);
+      if (right < w - 1) right = Math.max(w - 1 - maxTrimX, right - 2);
+
+      const nw = right - left + 1;
+      const nh = bottom - top + 1;
+      if (nw === w && nh === h) return canvas;
+      if (nw < w * 0.85 || nh < h * 0.85) return canvas;
+
+      const trimmed = document.createElement('canvas');
+      trimmed.width = nw;
+      trimmed.height = nh;
+      trimmed.getContext('2d').drawImage(canvas, left, top, nw, nh, 0, 0, nw, nh);
+      return trimmed;
+    }
+
+    function warpPerspective(sourceCanvas, normQuad, autoStripBorder = true) {
+      const quad = autoStripBorder ? expandQuadMargin(normQuad, -0.006) : normQuad;
+      const sw = sourceCanvas.width;
+      const sh = sourceCanvas.height;
+      const srcPts = quad.map((p) => ({ x: p.x * sw, y: p.y * sh }));
+
+      // Estimate real document width & height from opposite edge lengths
+      const topW = Math.hypot(srcPts[1].x - srcPts[0].x, srcPts[1].y - srcPts[0].y);
+      const botW = Math.hypot(srcPts[2].x - srcPts[3].x, srcPts[2].y - srcPts[3].y);
+      const leftH = Math.hypot(srcPts[3].x - srcPts[0].x, srcPts[3].y - srcPts[0].y);
+      const rightH = Math.hypot(srcPts[2].x - srcPts[1].x, srcPts[2].y - srcPts[1].y);
+
+      let outW = Math.round(Math.max(topW, botW));
+      let outH = Math.round(Math.max(leftH, rightH));
+
+      // Clamp output resolution for crisp A4 quality & fast phone performance
+      const maxDim = 1650;
+      const minDim = 900;
+      const scaleDown = Math.min(1, maxDim / Math.max(outW, outH));
+      outW = Math.max(300, Math.round(outW * scaleDown));
+      outH = Math.max(300, Math.round(outH * scaleDown));
+      if (Math.max(outW, outH) < minDim) {
+        const up = minDim / Math.max(outW, outH);
+        outW = Math.round(outW * up);
+        outH = Math.round(outH * up);
+      }
+
+      const dstPts = [
+        { x: 0, y: 0 },
+        { x: outW - 1, y: 0 },
+        { x: outW - 1, y: outH - 1 },
+        { x: 0, y: outH - 1 },
+      ];
+
+      const H = solveHomography(srcPts, dstPts);
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const outCtx = outCanvas.getContext('2d');
+
+      if (!H) {
+        outCtx.drawImage(sourceCanvas, 0, 0, outW, outH);
+        return outCanvas;
+      }
+
+      const srcCtx = sourceCanvas.getContext('2d');
+      const srcImg = srcCtx.getImageData(0, 0, sw, sh);
+      const sData = srcImg.data;
+      const dstImg = outCtx.createImageData(outW, outH);
+      const dData = dstImg.data;
+
+      const h0 = H[0], h1 = H[1], h2 = H[2];
+      const h3 = H[3], h4 = H[4], h5 = H[5];
+      const h6 = H[6], h7 = H[7];
+
+      for (let y = 0; y < outH; y++) {
+        const y1 = h1 * y + h2;
+        const y4 = h4 * y + h5;
+        const y7 = h7 * y + 1;
+        for (let x = 0; x < outW; x++) {
+          const denom = h6 * x + y7;
+          const sx = (h0 * x + y1) / denom;
+          const sy = (h3 * x + y4) / denom;
+
+          const x0 = sx | 0;
+          const y0 = sy | 0;
+          const outIdx = (y * outW + x) * 4;
+
+          if (x0 >= 0 && x0 < sw - 1 && y0 >= 0 && y0 < sh - 1) {
+            const fx = sx - x0;
+            const fy = sy - y0;
+            const w00 = (1 - fx) * (1 - fy);
+            const w10 = fx * (1 - fy);
+            const w01 = (1 - fx) * fy;
+            const w11 = fx * fy;
+
+            const i00 = (y0 * sw + x0) * 4;
+            const i10 = i00 + 4;
+            const i01 = i00 + sw * 4;
+            const i11 = i01 + 4;
+
+            dData[outIdx]     = sData[i00] * w00     + sData[i10] * w10     + sData[i01] * w01     + sData[i11] * w11;
+            dData[outIdx + 1] = sData[i00 + 1] * w00 + sData[i10 + 1] * w10 + sData[i01 + 1] * w01 + sData[i11 + 1] * w11;
+            dData[outIdx + 2] = sData[i00 + 2] * w00 + sData[i10 + 2] * w10 + sData[i01 + 2] * w01 + sData[i11 + 2] * w11;
+            dData[outIdx + 3] = 255;
+          } else {
+            dData[outIdx] = 255;
+            dData[outIdx + 1] = 255;
+            dData[outIdx + 2] = 255;
+            dData[outIdx + 3] = 255;
+          }
+        }
+      }
+
+      outCtx.putImageData(dstImg, 0, 0);
+      return autoStripBorder ? stripResidualBackgroundBorder(outCanvas) : outCanvas;
+    }
+
+    /* =====================================================================
+       IMAGE ENHANCEMENT FILTERS (Magic Color / B&W / Grayscale / Original)
+    ===================================================================== */
+    function renderFilteredPreview() {
+      if (!state.rectifiedCanvas) return;
+      const base = state.rectifiedCanvas;
+      const rot = ((state.previewRotation % 360) + 360) % 360;
+      const swap = rot === 90 || rot === 270;
+
+      const work = document.createElement('canvas');
+      work.width = swap ? base.height : base.width;
+      work.height = swap ? base.width : base.height;
+      const wCtx = work.getContext('2d');
+      wCtx.save();
+      wCtx.translate(work.width / 2, work.height / 2);
+      wCtx.rotate((rot * Math.PI) / 180);
+      wCtx.drawImage(base, -base.width / 2, -base.height / 2);
+      wCtx.restore();
+
+      const brightness = Number($('brightnessSlider').value); // -40..60
+      const contrast = Number($('contrastSlider').value);     // -30..80
+      const filter = state.currentFilter;
+
+      if (filter !== 'original' || brightness !== 0 || contrast !== 0) {
+        const img = wCtx.getImageData(0, 0, work.width, work.height);
+        const d = img.data;
+        const cFactor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+
+        for (let i = 0; i < d.length; i += 4) {
+          let r = d[i], g = d[i + 1], b = d[i + 2];
+
+          if (filter === 'magic') {
+            // Boost whites toward paper white while preserving ink saturation
+            const maxC = Math.max(r, g, b);
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const boost = lum > 155 ? 22 : lum > 125 ? 8 : -8;
+            r = cFactor * (r + brightness + boost - 128) + 128;
+            g = cFactor * (g + brightness + boost - 128) + 128;
+            b = cFactor * (b + brightness + boost - 128) + 128;
+            if (maxC > 210 && Math.abs(r - g) < 20 && Math.abs(g - b) < 20) {
+              r = Math.min(255, r + 14);
+              g = Math.min(255, g + 14);
+              b = Math.min(255, b + 14);
+            }
+          } else if (filter === 'gray') {
+            let y = 0.299 * r + 0.587 * g + 0.114 * b;
+            y = cFactor * (y + brightness - 128) + 128;
+            r = g = b = y;
+          } else if (filter === 'bw') {
+            let y = 0.299 * r + 0.587 * g + 0.114 * b;
+            y = cFactor * (y + brightness - 128) + 128;
+            const bw = y > 160 ? 255 : y < 120 ? 15 : (y - 120) * 6;
+            r = g = b = bw;
+          } else {
+            r = cFactor * (r + brightness - 128) + 128;
+            g = cFactor * (g + brightness - 128) + 128;
+            b = cFactor * (b + brightness - 128) + 128;
+          }
+
+          d[i]     = Math.max(0, Math.min(255, r));
+          d[i + 1] = Math.max(0, Math.min(255, g));
+          d[i + 2] = Math.max(0, Math.min(255, b));
+        }
+        wCtx.putImageData(img, 0, 0);
+      }
+
+      state.filteredCanvas = work;
+      const resultCanvas = $('resultCanvas');
+      resultCanvas.width = work.width;
+      resultCanvas.height = work.height;
+      resultCanvas.getContext('2d').drawImage(work, 0, 0);
+    }
+
+    /* =====================================================================
+       CAPTURE / IMPORT / DEMO DOCUMENT FLOW
+    ===================================================================== */
+    function captureFromCamera() {
+      const video = $('cameraVideo');
+      if (!state.cameraStream || video.readyState < 2) {
+        // If camera isn't active, launch native camera picker
+        $('fileInputCamera').click();
+        return;
+      }
+      const snap = document.createElement('canvas');
+      snap.width = video.videoWidth;
+      snap.height = video.videoHeight;
+      snap.getContext('2d').drawImage(video, 0, 0);
+      openEditorWithCanvas(snap, null);
+    }
+
+    function openEditorWithCanvas(sourceCanvas, preDetectedQuad) {
+      // Scale down extremely huge photos to keep memory smooth on mobile
+      const maxEdge = 1800;
+      let w = sourceCanvas.width;
+      let h = sourceCanvas.height;
+      if (Math.max(w, h) > maxEdge) {
+        const s = maxEdge / Math.max(w, h);
+        w = Math.round(w * s);
+        h = Math.round(h * s);
+        const scaled = document.createElement('canvas');
+        scaled.width = w;
+        scaled.height = h;
+        scaled.getContext('2d').drawImage(sourceCanvas, 0, 0, w, h);
+        state.sourceImageCanvas = scaled;
+      } else {
+        state.sourceImageCanvas = sourceCanvas;
+      }
+
+      const detected = preDetectedQuad || detectDocumentQuad(state.sourceImageCanvas);
+      state.cropCorners = detected ? detected : defaultInsetQuad();
+      state.editorStep = 'crop';
+      state.previewRotation = 0;
+      state.currentFilter = 'magic';
+      $('brightnessSlider').value = '10';
+      $('contrastSlider').value = '25';
+      updateFilterChipUI();
+
+      showEditorStep('crop');
+      switchView('editor');
+      drawCropEditor();
+      if (detected) {
+        showToast('Đã tự nhận dạng 4 góc tài liệu!', 'success');
+      } else {
+        showToast('Hãy kéo nhẹ 4 góc xanh khớp mép giấy', 'info');
+      }
+    }
+
+    function showEditorStep(step) {
+      state.editorStep = step;
+      const isCrop = step === 'crop';
+      $('editorCropStage').classList.toggle('hidden', !isCrop);
+      $('editorCropStage').classList.toggle('flex', isCrop);
+      $('editorPreviewStage').classList.toggle('hidden', isCrop);
+      $('editorPreviewStage').classList.toggle('flex', !isCrop);
+
+      $('btnApplyCrop').classList.toggle('hidden', !isCrop);
+      $('btnAutoDetectAgain').classList.toggle('hidden', !isCrop);
+      $('btnBackToCrop').classList.toggle('hidden', isCrop);
+      $('btnSaveScan').classList.toggle('hidden', isCrop);
+      $('editorStepLabel').textContent = isCrop ? 'Kéo 4 góc tài liệu' : 'Kiểm tra bản scan A4';
+    }
+
+    function generateDemoSkewedDocCanvas() {
+      // Realistic tilted white A4 contract on a dark wooden desk so user can test immediately!
+      const cw = 900, ch = 1200;
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      const ctx = c.getContext('2d');
+
+      // Dark wood-ish desk background
+      const bg = ctx.createLinearGradient(0, 0, cw, ch);
+      bg.addColorStop(0, '#2c221b');
+      bg.addColorStop(1, '#181310');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, cw, ch);
+
+      // Subtle table texture lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+      for (let y = 0; y < ch; y += 18) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(cw, y + 6);
+        ctx.stroke();
+      }
+
+      // Draw a perspective-tilted paper sheet
+      const quad = [
+        { x: 145, y: 155 },
+        { x: 745, y: 110 },
+        { x: 810, y: 1055 },
+        { x: 100, y: 1095 },
+      ];
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
+      ctx.shadowBlur = 32;
+      ctx.shadowOffsetX = 10;
+      ctx.shadowOffsetY = 14;
+      ctx.beginPath();
+      ctx.moveTo(quad[0].x, quad[0].y);
+      ctx.lineTo(quad[1].x, quad[1].y);
+      ctx.lineTo(quad[2].x, quad[2].y);
+      ctx.lineTo(quad[3].x, quad[3].y);
+      ctx.closePath();
+      ctx.fillStyle = '#f5f4ef';
+      ctx.fill();
+      ctx.restore();
+
+      // Render crisp text warped onto the tilted page via subtle transform approximation
+      ctx.save();
+      ctx.translate(455, 600);
+      ctx.transform(0.95, -0.055, 0.045, 0.96, 0, 0);
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 26px Arial';
+      ctx.fillText('CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', 0, -340);
+      ctx.font = 'bold 20px Arial';
+      ctx.fillText('Độc lập - Tự do - Hạnh phúc', 0, -308);
+      ctx.fillRect(-110, -296, 220, 2);
+
+      ctx.font = 'bold 30px Arial';
+      ctx.fillStyle = '#065f46';
+      ctx.fillText('BIÊN BẢN BÀN GIAO TÀI LIỆU', 0, -230);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#1e293b';
+      ctx.font = '19px Arial';
+      const lines = [
+        'Số hiệu: 2026/BB-BG01',
+        'Ngày lập: 27/12/2026',
+        '--------------------------------------------------------',
+        '1. Bên giao: Phòng Hành chính - Tổng hợp',
+        '2. Bên nhận: Bộ phận Kế toán & Lưu trữ',
+        '3. Nội dung hồ sơ bàn giao:',
+        '   • Hợp đồng dịch vụ đã ký (03 bản gốc)',
+        '   • Hóa đơn giá trị gia tăng tháng 12/2026',
+        '   • Bảng kê chi phí và chứng từ đính kèm',
+        '',
+        'Ghi chú kiểm thử DocScan A4:',
+        'Đây là tài liệu mẫu đặt nghiêng trên mặt bàn tối.',
+        'Phần mềm tự động tìm 4 góc cạnh, vẽ khung viền,',
+        'sau đó căn chỉnh vuông góc rõ nét về khổ A4.',
+      ];
+      lines.forEach((line, idx) => {
+        ctx.fillText(line, -260, -165 + idx * 34);
+      });
+
+      // Signature boxes
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 19px Arial';
+      ctx.fillText('ĐẠI DIỆN BÊN GIAO', -230, 340);
+      ctx.fillText('ĐẠI DIỆN BÊN NHẬN', 70, 340);
+      ctx.fillStyle = '#475569';
+      ctx.font = 'italic 16px Arial';
+      ctx.fillText('(Ký và ghi rõ họ tên)', -225, 368);
+      ctx.fillText('(Ký và ghi rõ họ tên)', 75, 368);
+
+      // Stamp
+      ctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(-150, 415, 42, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.72)';
+      ctx.font = 'bold 12px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('ĐÃ XÁC NHẬN', -150, 420);
+
+      ctx.restore();
+      return c;
+    }
+
+    function handleFilesSelected(files) {
+      if (!files || files.length === 0) return;
+      state.pendingFilesQueue = Array.from(files);
+      processNextQueuedFile();
+    }
+
+    function processNextQueuedFile() {
+      const file = state.pendingFilesQueue.shift();
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = img.width;
+          c.height = img.height;
+          c.getContext('2d').drawImage(img, 0, 0);
+          openEditorWithCanvas(c, null);
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    /* =====================================================================
+       INTERACTIVE CORNER EDITOR CANVAS
+    ===================================================================== */
+    function drawCropEditor() {
+      const src = state.sourceImageCanvas;
+      if (!src) return;
+      const canvas = $('cropCanvas');
+      const maxW = Math.min(window.innerWidth - 32, 600);
+      const maxH = Math.round(window.innerHeight * 0.54);
+      const scale = Math.min(maxW / src.width, maxH / src.height, 1);
+      canvas.width = Math.max(200, Math.round(src.width * scale));
+      canvas.height = Math.max(200, Math.round(src.height * scale));
+
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+
+      // Darken outside polygon
+      const pts = state.cropCorners.map((p) => ({ x: p.x * canvas.width, y: p.y * canvas.height }));
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.rect(0, 0, canvas.width, canvas.height);
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(pts[3].x, pts[3].y);
+      ctx.lineTo(pts[2].x, pts[2].y);
+      ctx.lineTo(pts[1].x, pts[1].y);
+      ctx.closePath();
+      ctx.fill('evenodd');
+      ctx.restore();
+
+      // Border
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      pts.slice(1).forEach((p) => ctx.lineTo(p.x, p.y));
+      ctx.closePath();
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Corner handles
+      pts.forEach((p, idx) => {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+        ctx.fillStyle = state.draggingCornerIdx === idx ? '#34d399' : '#10b981';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    function getCanvasPointerPos(canvas, clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+      };
+    }
+
+    function bindCropCanvasDrag() {
+      const canvas = $('cropCanvas');
+      const onStart = (clientX, clientY) => {
+        const pos = getCanvasPointerPos(canvas, clientX, clientY);
+        let bestIdx = -1;
+        let bestDist = 0.095;
+        state.cropCorners.forEach((pt, idx) => {
+          const d = Math.hypot(pt.x - pos.x, pt.y - pos.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = idx;
+          }
+        });
+        state.draggingCornerIdx = bestIdx;
+        if (bestIdx >= 0) drawCropEditor();
+      };
+      const onMove = (clientX, clientY) => {
+        if (state.draggingCornerIdx < 0) return;
+        const pos = getCanvasPointerPos(canvas, clientX, clientY);
+        state.cropCorners[state.draggingCornerIdx] = pos;
+        drawCropEditor();
+      };
+      const onEnd = () => {
+        if (state.draggingCornerIdx >= 0) {
+          state.draggingCornerIdx = -1;
+          drawCropEditor();
+        }
+      };
+
+      canvas.addEventListener('pointerdown', (e) => {
+        canvas.setPointerCapture(e.pointerId);
+        onStart(e.clientX, e.clientY);
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        if (state.draggingCornerIdx < 0) return;
+        e.preventDefault();
+        onMove(e.clientX, e.clientY);
+      });
+      canvas.addEventListener('pointerup', onEnd);
+      canvas.addEventListener('pointercancel', onEnd);
+    }
+
+    function updateFilterChipUI() {
+      document.querySelectorAll('.filter-btn').forEach((btn) => {
+        const active = btn.dataset.filter === state.currentFilter;
+        btn.className = 'filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition ' +
+          (active
+            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+            : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700');
+      });
+    }
+
+    async function saveCurrentScanToFolder() {
+      if (!state.filteredCanvas) return;
+      const folderId = state.activeFolderId || (state.folders[0] && state.folders[0].id);
+      if (!folderId) return;
+
+      const dataUrl = state.filteredCanvas.toDataURL('image/jpeg', 0.92);
+      // Generate lightweight thumbnail for smooth grid rendering
+      const tCanvas = document.createElement('canvas');
+      const tw = 320;
+      const th = Math.max(120, Math.round(tw * (state.filteredCanvas.height / state.filteredCanvas.width)));
+      tCanvas.width = tw;
+      tCanvas.height = th;
+      tCanvas.getContext('2d').drawImage(state.filteredCanvas, 0, 0, tw, th);
+      const thumbUrl = tCanvas.toDataURL('image/jpeg', 0.78);
+
+      const existing = getPagesInFolder(folderId);
+      const page = {
+        id: uid('pg'),
+        folderId,
+        order: existing.length + 1,
+        width: state.filteredCanvas.width,
+        height: state.filteredCanvas.height,
+        dataUrl,
+        thumbUrl,
+        createdAt: Date.now(),
+      };
+
+      state.pages.push(page);
+      await idbPut(STORE_PAGES, page);
+
+      const folder = state.folders.find((f) => f.id === folderId);
+      showToast(`Đã lưu trang ${page.order} vào "${folder ? folder.name : 'Thư mục'}"`, 'success');
+
+      if (state.pendingFilesQueue.length > 0) {
+        processNextQueuedFile();
+      } else {
+        switchView('scanner');
+      }
+    }
+
+    /* =====================================================================
+       FOLDER MANAGEMENT & PAGE REORDERING
+    ===================================================================== */
+    function renderFoldersList() {
+      const container = $('foldersListContainer');
+      container.innerHTML = '';
+
+      state.folders.forEach((folder) => {
+        const pages = getPagesInFolder(folder.id);
+        const latest = pages[pages.length - 1];
+        const card = document.createElement('div');
+        card.className = 'bg-slate-900 border border-slate-800 hover:border-emerald-500/40 rounded-2xl p-3 flex items-center gap-3 cursor-pointer transition';
+        card.addEventListener('click', () => {
+          state.detailFolderId = folder.id;
+          setActiveFolder(folder.id);
+          switchView('detail');
+        });
+
+        const thumbHtml = latest
+          ? `<img src="${latest.thumbUrl || latest.dataUrl}" alt="${folder.name}" class="w-full h-full object-cover" />`
+          : `<i data-lucide="folder" class="w-7 h-7 text-emerald-400/70"></i>`;
+
+        card.innerHTML = `
+          <div class="w-16 h-20 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden flex items-center justify-center shrink-0">
+            ${thumbHtml}
+          </div>
+          <div class="flex-1 min-w-0">
+            <h3 class="text-sm font-semibold text-white truncate">${escapeHtml(folder.name)}</h3>
+            <p class="text-xs text-emerald-400 font-medium mt-0.5">${pages.length} trang</p>
+            <p class="text-[11px] text-slate-500 mt-1">Tạo: ${formatDateShort(folder.createdAt)}</p>
+          </div>
+          <div class="flex flex-col items-end gap-2 shrink-0">
+            <span class="px-2 py-1 rounded-lg bg-slate-800 text-[10px] font-medium text-slate-300">Mở</span>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+      refreshIcons();
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, (m) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    function renderFolderDetail() {
+      const folder = state.folders.find((f) => f.id === state.detailFolderId);
+      if (!folder) {
+        switchView('folders');
+        return;
+      }
+      const pages = getPagesInFolder(folder.id);
+      $('detailFolderName').textContent = folder.name;
+      $('detailFolderMeta').textContent = `${pages.length} trang • Mặc định xuất A4`;
+      $('btnOpenExportModal').disabled = pages.length === 0;
+      $('btnOpenExportModal').classList.toggle('opacity-50', pages.length === 0);
+
+      const grid = $('folderPagesGrid');
+      const empty = $('emptyFolderState');
+      grid.innerHTML = '';
+
+      if (pages.length === 0) {
+        empty.classList.remove('hidden');
+        empty.classList.add('flex');
+        return;
+      }
+      empty.classList.add('hidden');
+      empty.classList.remove('flex');
+
+      pages.forEach((pg, idx) => {
+        const card = document.createElement('div');
+        card.className = 'bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col';
+        card.innerHTML = `
+          <div class="relative aspect-[210/297] bg-white overflow-hidden cursor-pointer page-thumb-click">
+            <img src="${pg.thumbUrl || pg.dataUrl}" alt="Trang ${idx + 1}" class="w-full h-full object-contain bg-white" />
+            <span class="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-slate-950/85 text-emerald-400 text-[11px] font-bold">
+              ${idx + 1}
+            </span>
+          </div>
+          <div class="p-1.5 flex items-center justify-between gap-1 bg-slate-900 border-t border-slate-800">
+            <div class="flex items-center gap-0.5">
+              <button type="button" data-action="prev" title="Đưa lên trước" class="p-1 rounded hover:bg-slate-800 text-slate-300 disabled:opacity-30" ${idx === 0 ? 'disabled' : ''}>
+                <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
+              </button>
+              <button type="button" data-action="next" title="Đưa ra sau" class="p-1 rounded hover:bg-slate-800 text-slate-300 disabled:opacity-30" ${idx === pages.length - 1 ? 'disabled' : ''}>
+                <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+            <div class="flex items-center gap-0.5">
+              <button type="button" data-action="rotate" title="Xoay 90°" class="p-1 rounded hover:bg-slate-800 text-slate-300">
+                <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+              </button>
+              <button type="button" data-action="delete" title="Xóa trang" class="p-1 rounded hover:bg-rose-500/20 text-rose-400">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        `;
+
+        card.querySelector('.page-thumb-click').addEventListener('click', () => {
+          $('previewPageTitle').textContent = `${folder.name} — Trang ${idx + 1}/${pages.length}`;
+          $('previewPageImg').src = pg.dataUrl;
+          $('modalPagePreview').classList.remove('hidden');
+        });
+
+        card.querySelector('[data-action="prev"]').addEventListener('click', () => swapPageOrder(folder.id, idx, idx - 1));
+        card.querySelector('[data-action="next"]').addEventListener('click', () => swapPageOrder(folder.id, idx, idx + 1));
+        card.querySelector('[data-action="rotate"]').addEventListener('click', () => rotateSavedPage(pg));
+        card.querySelector('[data-action="delete"]').addEventListener('click', () => {
+          openConfirmModal('Xóa trang này?', `Bạn muốn xóa trang ${idx + 1} khỏi "${folder.name}"?`, async () => {
+            state.pages = state.pages.filter((p) => p.id !== pg.id);
+            await idbDelete(STORE_PAGES, pg.id);
+            await normalizeFolderPageOrders(folder.id);
+            renderFolderDetail();
+            renderFolderSelect();
+            updateLastScanThumb();
+            showToast('Đã xóa trang', 'info');
+          });
+        });
+
+        grid.appendChild(card);
+      });
+
+      refreshIcons();
+    }
+
+    async function normalizeFolderPageOrders(folderId) {
+      const list = getPagesInFolder(folderId);
+      for (let i = 0; i < list.length; i++) {
+        list[i].order = i + 1;
+        await idbPut(STORE_PAGES, list[i]);
+      }
+    }
+
+    async function swapPageOrder(folderId, idxA, idxB) {
+      const list = getPagesInFolder(folderId);
+      if (idxB < 0 || idxB >= list.length) return;
+      const tmp = list[idxA].order;
+      list[idxA].order = list[idxB].order;
+      list[idxB].order = tmp;
+      if (list[idxA].order === list[idxB].order) {
+        list.forEach((p, i) => { p.order = i + 1; });
+      }
+      await Promise.all([idbPut(STORE_PAGES, list[idxA]), idbPut(STORE_PAGES, list[idxB])]);
+      renderFolderDetail();
+    }
+
+    async function rotateSavedPage(pg) {
+      const img = new Image();
+      img.onload = async () => {
+        const c = document.createElement('canvas');
+        c.width = img.height;
+        c.height = img.width;
+        const ctx = c.getContext('2d');
+        ctx.translate(c.width / 2, c.height / 2);
+        ctx.rotate(Math.PI / 2);
+        ctx.drawImage(img, -img.width / 2, -img.height / 2);
+
+        pg.width = c.width;
+        pg.height = c.height;
+        pg.dataUrl = c.toDataURL('image/jpeg', 0.92);
+
+        const t = document.createElement('canvas');
+        t.width = 320;
+        t.height = Math.max(120, Math.round(320 * (c.height / c.width)));
+        t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+        pg.thumbUrl = t.toDataURL('image/jpeg', 0.78);
+
+        await idbPut(STORE_PAGES, pg);
+        renderFolderDetail();
+        updateLastScanThumb();
+      };
+      img.src = pg.dataUrl;
+    }
+
+    /* =====================================================================
+       A4 PDF EXPORT (jsPDF)
+    ===================================================================== */
+    function openExportModal() {
+      const folder = state.folders.find((f) => f.id === state.detailFolderId);
+      if (!folder) return;
+      const pages = getPagesInFolder(folder.id);
+      if (pages.length === 0) {
+        showToast('Thư mục chưa có trang nào để xuất PDF', 'error');
+        return;
+      }
+      $('exportModalSummary').textContent = `${pages.length} trang • Theo đúng thứ tự scan 1 → ${pages.length}`;
+      const safeName = folder.name.trim().replace(/[\\/:*?"<>|]/g, '_') || 'Tai_lieu_scan';
+      $('exportFileName').value = safeName;
+      $('exportProgressWrap').classList.add('hidden');
+      $('exportProgressBar').style.width = '0%';
+      $('btnConfirmExport').disabled = false;
+      $('modalExport').classList.remove('hidden');
+    }
+
+    function loadImageEl(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+      });
+    }
+
+    async function exportFolderToPDF() {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        showToast('Thư viện xuất PDF đang tải hoặc bị chặn mạng. Hãy kiểm tra kết nối.', 'error');
+        return;
+      }
+      const folder = state.folders.find((f) => f.id === state.detailFolderId);
+      if (!folder) return;
+      const pages = getPagesInFolder(folder.id);
+      if (pages.length === 0) return;
+
+      const format = $('exportPageSize').value || 'a4'; // 'a4' default
+      const quality = Number($('exportQuality').value || 0.92);
+      const autoRotate = $('exportAutoRotate').checked;
+      const addMargin = $('exportAddMargin').checked;
+      const rawName = $('exportFileName').value.trim() || folder.name || 'Tai_lieu_scan';
+      const fileName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+
+      const marginMm = addMargin ? 6 : 0;
+      $('exportProgressWrap').classList.remove('hidden');
+      $('btnConfirmExport').disabled = true;
+
+      try {
+        const { jsPDF } = window.jspdf;
+        let pdf = null;
+
+        for (let i = 0; i < pages.length; i++) {
+          const pg = pages[i];
+          const pct = Math.round(((i + 1) / pages.length) * 100);
+          $('exportProgressBar').style.width = pct + '%';
+          $('exportProgressText').textContent = `Đang ghép trang ${i + 1}/${pages.length} vào khổ ${format.toUpperCase()}...`;
+
+          const img = await loadImageEl(pg.dataUrl);
+          const isLandscape = autoRotate && img.naturalWidth > img.naturalHeight * 1.12;
+          const orient = isLandscape ? 'landscape' : 'portrait';
+
+          if (i === 0) {
+            pdf = new jsPDF({ orientation: orient, unit: 'mm', format, compress: true });
+          } else {
+            pdf.addPage(format, orient);
+          }
+
+          const pageW = pdf.internal.pageSize.getWidth();
+          const pageH = pdf.internal.pageSize.getHeight();
+          const boxW = pageW - marginMm * 2;
+          const boxH = pageH - marginMm * 2;
+
+          // Re-encode with selected quality to balance crispness vs size
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0);
+          const compressedData = c.toDataURL('image/jpeg', quality);
+
+          // Fit image cleanly inside page box without distortion or clipping
+          const imgRatio = c.width / c.height;
+          const boxRatio = boxW / boxH;
+          let drawW = boxW, drawH = boxH;
+          if (imgRatio > boxRatio) {
+            drawH = boxW / imgRatio;
+          } else {
+            drawW = boxH * imgRatio;
+          }
+          const x = (pageW - drawW) / 2;
+          const y = (pageH - drawH) / 2;
+
+          pdf.addImage(compressedData, 'JPEG', x, y, drawW, drawH, undefined, 'FAST');
+          // Let UI breathe between pages
+          await new Promise((r) => setTimeout(r, 20));
+        }
+
+        pdf.save(fileName);
+        $('modalExport').classList.add('hidden');
+        showToast(`Đã xuất file "${fileName}" (${pages.length} trang ${format.toUpperCase()})`, 'success');
+      } catch (err) {
+        showToast('Có lỗi khi tạo file PDF. Vui lòng thử lại.', 'error');
+      } finally {
+        $('btnConfirmExport').disabled = false;
+      }
+    }
+
+    /* =====================================================================
+       MODALS (Create/Rename Folder, Confirm Delete)
+    ===================================================================== */
+    function openFolderModal(mode = 'create', folderId = null) {
+      state.folderModalMode = mode;
+      state.folderModalTargetId = folderId;
+      if (mode === 'rename' && folderId) {
+        const f = state.folders.find((x) => x.id === folderId);
+        $('modalFolderTitle').textContent = 'Đổi tên thư mục';
+        $('modalFolderInput').value = f ? f.name : '';
+      } else {
+        $('modalFolderTitle').textContent = 'Tạo thư mục mới';
+        $('modalFolderInput').value = '';
+      }
+      $('modalFolder').classList.remove('hidden');
+      setTimeout(() => $('modalFolderInput').focus(), 60);
+    }
+
+    async function submitFolderModal() {
+      const name = $('modalFolderInput').value.trim();
+      if (!name) {
+        showToast('Vui lòng nhập tên thư mục', 'error');
+        return;
+      }
+      if (state.folderModalMode === 'rename' && state.folderModalTargetId) {
+        const f = state.folders.find((x) => x.id === state.folderModalTargetId);
+        if (f) {
+          f.name = name;
+          await idbPut(STORE_FOLDERS, f);
+          showToast('Đã đổi tên thư mục', 'success');
+        }
+      } else {
+        const newFolder = {
+          id: uid('fld'),
+          name,
+          createdAt: Date.now(),
+        };
+        state.folders.unshift(newFolder);
+        await idbPut(STORE_FOLDERS, newFolder);
+        setActiveFolder(newFolder.id);
+        showToast(`Đã tạo thư mục "${name}"`, 'success');
+      }
+      $('modalFolder').classList.add('hidden');
+      renderFolderSelect();
+      if (state.currentView === 'folders') renderFoldersList();
+      if (state.currentView === 'detail') renderFolderDetail();
+    }
+
+    function openConfirmModal(title, message, onOk) {
+      $('modalConfirmTitle').textContent = title;
+      $('modalConfirmMessage').textContent = message;
+      state.confirmCallback = onOk;
+      $('modalConfirm').classList.remove('hidden');
+    }
+
+    /* =====================================================================
+       EVENT WIRING & INITIALIZATION
+    ===================================================================== */
+    function bindEvents() {
+      // Bottom Nav
+      document.querySelectorAll('.nav-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          switchView(btn.dataset.nav);
+        });
+      });
+
+      // Header & Folder Selection
+      $('btnQuickNewFolder').addEventListener('click', () => openFolderModal('create'));
+      $('btnCreateFolderMain').addEventListener('click', () => openFolderModal('create'));
+      $('activeFolderSelect').addEventListener('change', (e) => setActiveFolder(e.target.value));
+      $('btnOpenActiveFolder').addEventListener('click', () => {
+        state.detailFolderId = state.activeFolderId;
+        switchView('detail');
+      });
+      $('btnLastScanThumb').addEventListener('click', () => {
+        state.detailFolderId = state.activeFolderId;
+        switchView('detail');
+      });
+
+      // Scanner Controls
+      $('btnStartCamera').addEventListener('click', startCamera);
+      $('btnStopCamera').addEventListener('click', stopCamera);
+      $('btnSwitchCamera').addEventListener('click', () => {
+        state.cameraFacing = state.cameraFacing === 'environment' ? 'user' : 'environment';
+        startCamera();
+      });
+      $('btnToggleAutoScan').addEventListener('click', () => {
+        state.autoCaptureEnabled = !state.autoCaptureEnabled;
+        $('autoCaptureToggle').checked = state.autoCaptureEnabled;
+        showToast(state.autoCaptureEnabled ? 'Bật tự chụp khi giữ yên khớp khung' : 'Tắt tự động chụp', 'info');
+      });
+      $('autoCaptureToggle').addEventListener('change', (e) => {
+        state.autoCaptureEnabled = e.target.checked;
+      });
+      $('btnTryDemoDoc').addEventListener('click', () => {
+        const demo = generateDemoSkewedDocCanvas();
+        openEditorWithCanvas(demo, null);
+      });
+      $('btnCapture').addEventListener('click', captureFromCamera);
+      $('btnPickNativeCamera').addEventListener('click', () => $('fileInputCamera').click());
+      $('btnPickGalleryFallback').addEventListener('click', () => $('fileInputGallery').click());
+      $('btnUploadGallery').addEventListener('click', () => $('fileInputGallery').click());
+
+      $('fileInputCamera').addEventListener('change', (e) => {
+        handleFilesSelected(e.target.files);
+        e.target.value = '';
+      });
+      $('fileInputGallery').addEventListener('change', (e) => {
+        handleFilesSelected(e.target.files);
+        e.target.value = '';
+      });
+
+      // Editor Controls
+      bindCropCanvasDrag();
+      $('btnCancelEdit').addEventListener('click', () => {
+        state.pendingFilesQueue = [];
+        switchView('scanner');
+      });
+      $('btnAutoDetectAgain').addEventListener('click', () => {
+        if (!state.sourceImageCanvas) return;
+        const found = detectDocumentQuad(state.sourceImageCanvas);
+        if (found) {
+          state.cropCorners = found;
+          drawCropEditor();
+          showToast('Đã tự dò lại 4 góc tài liệu', 'success');
+        } else {
+          state.cropCorners = defaultInsetQuad();
+          drawCropEditor();
+          showToast('Không rõ đường viền, đã đặt khung an toàn', 'info');
+        }
+      });
+      $('btnApplyCrop').addEventListener('click', () => {
+        if (!state.sourceImageCanvas) return;
+        const safeMargin = $('safeMarginCheck').checked;
+        state.rectifiedCanvas = warpPerspective(state.sourceImageCanvas, state.cropCorners, safeMargin);
+        state.previewRotation = 0;
+        renderFilteredPreview();
+        showEditorStep('preview');
+      });
+      $('btnBackToCrop').addEventListener('click', () => {
+        showEditorStep('crop');
+        drawCropEditor();
+      });
+      $('btnRotatePreview').addEventListener('click', () => {
+        state.previewRotation = (state.previewRotation + 90) % 360;
+        renderFilteredPreview();
+      });
+      $('brightnessSlider').addEventListener('input', renderFilteredPreview);
+      $('contrastSlider').addEventListener('input', renderFilteredPreview);
+      document.querySelectorAll('.filter-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.currentFilter = btn.dataset.filter;
+          updateFilterChipUI();
+          renderFilteredPreview();
+        });
+      });
+      $('btnSaveScan').addEventListener('click', saveCurrentScanToFolder);
+
+      // Folder Detail Controls
+      $('btnBackToFolders').addEventListener('click', () => switchView('folders'));
+      $('btnScanIntoFolder').addEventListener('click', () => {
+        setActiveFolder(state.detailFolderId);
+        switchView('scanner');
+      });
+      $('btnEmptyScanNow').addEventListener('click', () => {
+        setActiveFolder(state.detailFolderId);
+        switchView('scanner');
+      });
+      $('btnRenameFolder').addEventListener('click', () => openFolderModal('rename', state.detailFolderId));
+      $('btnDeleteFolder').addEventListener('click', () => {
+        const folder = state.folders.find((f) => f.id === state.detailFolderId);
+        if (!folder) return;
+        const count = getPagesInFolder(folder.id).length;
+        openConfirmModal(
+          'Xóa thư mục?',
+          `Thư mục "${folder.name}" và toàn bộ ${count} trang bên trong sẽ bị xóa.`,
+          async () => {
+            const pagesToDelete = getPagesInFolder(folder.id);
+            for (const pg of pagesToDelete) {
+              await idbDelete(STORE_PAGES, pg.id);
+            }
+            state.pages = state.pages.filter((p) => p.folderId !== folder.id);
+            state.folders = state.folders.filter((f) => f.id !== folder.id);
+            await idbDelete(STORE_FOLDERS, folder.id);
+            if (state.folders.length === 0) {
+              const def = { id: uid('fld'), name: 'Tài liệu chung', createdAt: Date.now() };
+              state.folders.push(def);
+              await idbPut(STORE_FOLDERS, def);
+            }
+            setActiveFolder(state.folders[0].id);
+            switchView('folders');
+            showToast('Đã xóa thư mục', 'info');
+          }
+        );
+      });
+
+      // Modals
+      $('btnCancelFolderModal').addEventListener('click', () => $('modalFolder').classList.add('hidden'));
+      $('btnConfirmFolderModal').addEventListener('click', submitFolderModal);
+      $('modalFolderInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') submitFolderModal();
+      });
+
+      $('btnOpenExportModal').addEventListener('click', openExportModal);
+      $('btnCancelExport').addEventListener('click', () => $('modalExport').classList.add('hidden'));
+      $('btnConfirmExport').addEventListener('click', exportFolderToPDF);
+
+      $('btnCancelConfirm').addEventListener('click', () => {
+        state.confirmCallback = null;
+        $('modalConfirm').classList.add('hidden');
+      });
+      $('btnOkConfirm').addEventListener('click', async () => {
+        $('modalConfirm').classList.add('hidden');
+        if (typeof state.confirmCallback === 'function') {
+          const fn = state.confirmCallback;
+          state.confirmCallback = null;
+          await fn();
+        }
+      });
+
+      $('btnClosePreview').addEventListener('click', () => $('modalPagePreview').classList.add('hidden'));
+      $('modalPagePreview').addEventListener('click', (e) => {
+        if (e.target === $('modalPagePreview')) $('modalPagePreview').classList.add('hidden');
+      });
+
+      window.addEventListener('resize', () => {
+        if (state.currentView === 'editor' && state.editorStep === 'crop') {
+          drawCropEditor();
+        }
+      });
+    }
+
+    (async function boot() {
+      bindEvents();
+      await initStorage();
+      refreshIcons();
+    })();
+  </script>
+</body>
+</html>
