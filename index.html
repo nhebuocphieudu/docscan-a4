@@ -225,7 +225,7 @@
           <div class="flex items-center gap-3 mt-2 text-[11px]">
             <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer">
               <input id="safeMarginCheck" type="checkbox" checked class="accent-emerald-500 w-3.5 h-3.5" />
-              <span>Tự động cắt sạch viền nền ngoài mép giấy</span>
+              <span>Cắt sạch viền nền (tự bảo vệ dấu đỏ/giáp lai)</span>
             </label>
           </div>
         </div>
@@ -1073,6 +1073,14 @@
       }));
     }
 
+    function isStampOrInkColor(r, g, b) {
+      // Red/crimson seal (dấu đỏ / dấu giáp lai)
+      const isRedStamp = (r > 95 && (r - g) > 30 && (r - b) > 30);
+      // Blue ballpoint / blue seal ink
+      const isBlueStamp = (b > 95 && (b - r) > 30 && (b - g) > 15);
+      return isRedStamp || isBlueStamp;
+    }
+
     function detectDocumentQuad(sourceCanvas) {
       const targetW = 200;
       const aspect = sourceCanvas.height / Math.max(1, sourceCanvas.width);
@@ -1123,7 +1131,8 @@
       const mask = new Uint8Array(total);
       const threshVal = Math.max(92, Math.min(210, threshold + 8));
       for (let i = 0; i < total; i++) {
-        if (gray[i] >= threshVal && sat[i] < 88) {
+        const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+        if ((gray[i] >= threshVal && sat[i] < 92) || isStampOrInkColor(r, g, b)) {
           mask[i] = 1;
         }
       }
@@ -1250,8 +1259,8 @@
       const area = polygonArea(ordered);
       if (area < 0.09 || area > 0.96) return null;
 
-      // Slight inward hug (-0.005) so detected border never grabs table background slivers
-      return expandQuadMargin(ordered, -0.005);
+      // Keep exact fitted paper edge (0% inward shave) to preserve seals & giáp lai stamps
+      return ordered;
     }
 
     function polygonArea(pts) {
@@ -1346,64 +1355,67 @@
     }
 
     function stripResidualBackgroundBorder(canvas) {
-      // Inspect outermost 4.5% edge strips on all 4 sides and trim dark/colored desk slivers
+      // Strictly trim only true uniform desk background (<2.8%), NEVER cutting red/blue stamps (dấu giáp lai)
       const w = canvas.width;
       const h = canvas.height;
       const ctx = canvas.getContext('2d');
       const img = ctx.getImageData(0, 0, w, h);
       const d = img.data;
 
-      // Sample interior reference paper brightness/saturation from inner frame ring (8%..18% inset)
       let lumSamples = [];
-      let satSamples = [];
-      const xStart = Math.round(w * 0.10), xEnd = Math.round(w * 0.90);
-      const yStart = Math.round(h * 0.10), yEnd = Math.round(h * 0.90);
-      const stepX = Math.max(2, Math.round(w / 40));
-      const stepY = Math.max(2, Math.round(h / 40));
+      const xStart = Math.round(w * 0.12), xEnd = Math.round(w * 0.88);
+      const yStart = Math.round(h * 0.12), yEnd = Math.round(h * 0.88);
+      const stepX = Math.max(4, Math.round(w / 40));
+      const stepY = Math.max(4, Math.round(h / 40));
       for (let y = yStart; y < yEnd; y += stepY) {
         for (let x = xStart; x < xEnd; x += stepX) {
           const i = (y * w + x) * 4;
-          const r = d[i], g = d[i + 1], b = d[i + 2];
-          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-          lumSamples.push(0.299 * r + 0.587 * g + 0.114 * b);
-          satSamples.push(mx === 0 ? 0 : ((mx - mn) * 255) / mx);
+          lumSamples.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
         }
       }
       lumSamples.sort((a, b) => a - b);
-      // Use 75th percentile as paper white reference (avoids dark text ink pulling reference down)
-      const paperLum = lumSamples[Math.floor(lumSamples.length * 0.75)] || 210;
-      const bgLumCutoff = Math.max(60, paperLum - 48);
+      const paperLum = lumSamples[Math.floor(lumSamples.length * 0.78)] || 215;
+      const bgLumCutoff = Math.max(55, paperLum - 62);
 
       const isRowBackground = (y) => {
-        let bgCount = 0, total = 0;
-        for (let x = Math.round(w * 0.08); x < Math.round(w * 0.92); x += 4) {
+        let bgCount = 0, stampCount = 0, total = 0;
+        const step = Math.max(2, Math.round(w / 180));
+        for (let x = Math.round(w * 0.05); x < Math.round(w * 0.95); x += step) {
           const i = (y * w + x) * 4;
           const r = d[i], g = d[i + 1], b = d[i + 2];
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-          const sat = mx === 0 ? 0 : ((mx - mn) * 255) / mx;
-          if (lum < bgLumCutoff || sat > 92) bgCount++;
+          if (isStampOrInkColor(r, g, b)) {
+            stampCount++;
+          } else {
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (lum < bgLumCutoff) bgCount++;
+          }
           total++;
         }
-        return total > 0 && bgCount / total > 0.35;
+        // If even a few stamp/seal pixels touch this row, protect it completely!
+        if (stampCount >= 3) return false;
+        return total > 0 && bgCount / total > 0.68;
       };
 
       const isColBackground = (x) => {
-        let bgCount = 0, total = 0;
-        for (let y = Math.round(h * 0.08); y < Math.round(h * 0.92); y += 4) {
+        let bgCount = 0, stampCount = 0, total = 0;
+        const step = Math.max(2, Math.round(h / 180));
+        for (let y = Math.round(h * 0.05); y < Math.round(h * 0.95); y += step) {
           const i = (y * w + x) * 4;
           const r = d[i], g = d[i + 1], b = d[i + 2];
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-          const sat = mx === 0 ? 0 : ((mx - mn) * 255) / mx;
-          if (lum < bgLumCutoff || sat > 92) bgCount++;
+          if (isStampOrInkColor(r, g, b)) {
+            stampCount++;
+          } else {
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (lum < bgLumCutoff) bgCount++;
+          }
           total++;
         }
-        return total > 0 && bgCount / total > 0.35;
+        if (stampCount >= 3) return false;
+        return total > 0 && bgCount / total > 0.68;
       };
 
-      const maxTrimY = Math.round(h * 0.05);
-      const maxTrimX = Math.round(w * 0.05);
+      const maxTrimY = Math.round(h * 0.028);
+      const maxTrimX = Math.round(w * 0.028);
       let top = 0, bottom = h - 1, left = 0, right = w - 1;
 
       while (top < maxTrimY && isRowBackground(top)) top++;
@@ -1411,16 +1423,10 @@
       while (left < maxTrimX && isColBackground(left)) left++;
       while (right > w - 1 - maxTrimX && isColBackground(right)) right--;
 
-      // Add a tiny 2px safety shave inside trimmed edges so anti-aliased dark fringe disappears
-      if (top > 0) top = Math.min(maxTrimY, top + 2);
-      if (bottom < h - 1) bottom = Math.max(h - 1 - maxTrimY, bottom - 2);
-      if (left > 0) left = Math.min(maxTrimX, left + 2);
-      if (right < w - 1) right = Math.max(w - 1 - maxTrimX, right - 2);
-
       const nw = right - left + 1;
       const nh = bottom - top + 1;
       if (nw === w && nh === h) return canvas;
-      if (nw < w * 0.85 || nh < h * 0.85) return canvas;
+      if (nw < w * 0.90 || nh < h * 0.90) return canvas;
 
       const trimmed = document.createElement('canvas');
       trimmed.width = nw;
@@ -1430,7 +1436,7 @@
     }
 
     function warpPerspective(sourceCanvas, normQuad, autoStripBorder = true) {
-      const quad = autoStripBorder ? expandQuadMargin(normQuad, -0.006) : normQuad;
+      const quad = normQuad;
       const sw = sourceCanvas.width;
       const sh = sourceCanvas.height;
       const srcPts = quad.map((p) => ({ x: p.x * sw, y: p.y * sh }));
@@ -1445,8 +1451,8 @@
       let outH = Math.round(Math.max(leftH, rightH));
 
       // Clamp output resolution for crisp A4 quality & fast phone performance
-      const maxDim = 1650;
-      const minDim = 900;
+      const maxDim = 2480;
+      const minDim = 1400;
       const scaleDown = Math.min(1, maxDim / Math.max(outW, outH));
       outW = Math.max(300, Math.round(outW * scaleDown));
       outH = Math.max(300, Math.round(outH * scaleDown));
@@ -1593,6 +1599,40 @@
         wCtx.putImageData(img, 0, 0);
       }
 
+      // Light sharpening pass to restore crisp Vietnamese diacritics after perspective warp
+      if (filter !== 'original') {
+        const sw = work.width, sh = work.height;
+        const srcImg = wCtx.getImageData(0, 0, sw, sh);
+        const dstImg = wCtx.createImageData(sw, sh);
+        const sd = srcImg.data, dd = dstImg.data;
+        const amount = filter === 'bw' ? 0.45 : 0.35;
+        for (let y = 1; y < sh - 1; y++) {
+          for (let x = 1; x < sw - 1; x++) {
+            const idx = (y * sw + x) * 4;
+            const up = idx - sw * 4, dn = idx + sw * 4, lf = idx - 4, rt = idx + 4;
+            for (let c = 0; c < 3; c++) {
+              const val = sd[idx + c] * (1 + 4 * amount) - (sd[up + c] + sd[dn + c] + sd[lf + c] + sd[rt + c]) * amount;
+              dd[idx + c] = val < 0 ? 0 : val > 255 ? 255 : val;
+            }
+            dd[idx + 3] = 255;
+          }
+        }
+        // Copy 1px outer frame untouched
+        for (let x = 0; x < sw; x++) {
+          for (const y of [0, sh - 1]) {
+            const idx = (y * sw + x) * 4;
+            dd[idx] = sd[idx]; dd[idx+1] = sd[idx+1]; dd[idx+2] = sd[idx+2]; dd[idx+3] = 255;
+          }
+        }
+        for (let y = 0; y < sh; y++) {
+          for (const x of [0, sw - 1]) {
+            const idx = (y * sw + x) * 4;
+            dd[idx] = sd[idx]; dd[idx+1] = sd[idx+1]; dd[idx+2] = sd[idx+2]; dd[idx+3] = 255;
+          }
+        }
+        wCtx.putImageData(dstImg, 0, 0);
+      }
+
       state.filteredCanvas = work;
       const resultCanvas = $('resultCanvas');
       resultCanvas.width = work.width;
@@ -1619,7 +1659,7 @@
 
     function openEditorWithCanvas(sourceCanvas, preDetectedQuad) {
       // Scale down extremely huge photos to keep memory smooth on mobile
-      const maxEdge = 1800;
+      const maxEdge = 3200;
       let w = sourceCanvas.width;
       let h = sourceCanvas.height;
       if (Math.max(w, h) > maxEdge) {
@@ -1927,7 +1967,7 @@
       const folderId = state.activeFolderId || (state.folders[0] && state.folders[0].id);
       if (!folderId) return;
 
-      const dataUrl = state.filteredCanvas.toDataURL('image/jpeg', 0.92);
+      const dataUrl = state.filteredCanvas.toDataURL('image/jpeg', 0.95);
       // Generate lightweight thumbnail for smooth grid rendering
       const tCanvas = document.createElement('canvas');
       const tw = 320;
@@ -2221,7 +2261,7 @@
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, c.width, c.height);
           ctx.drawImage(img, 0, 0);
-          const compressedData = c.toDataURL('image/jpeg', quality);
+          const compressedData = quality >= 0.9 ? pg.dataUrl : c.toDataURL('image/jpeg', quality);
 
           // Fit image cleanly inside page box without distortion or clipping
           const imgRatio = c.width / c.height;
