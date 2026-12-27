@@ -238,7 +238,7 @@
 
           <!-- Filter Chips -->
           <div class="w-full mt-3 flex items-center justify-center gap-1.5 flex-wrap">
-            <button type="button" data-filter="magic" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-emerald-500 text-slate-950 border-emerald-400">Rõ nét (Khuyên dùng)</button>
+            <button type="button" data-filter="magic" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-emerald-500 text-slate-950 border-emerald-400">Trắng đều (Khuyên dùng)</button>
             <button type="button" data-filter="bw" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700">Trắng đen</button>
             <button type="button" data-filter="gray" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700">Thang xám</button>
             <button type="button" data-filter="original" class="filter-btn px-3 py-1.5 rounded-full text-xs font-medium border transition bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700">Màu gốc</button>
@@ -1259,8 +1259,94 @@
       const area = polygonArea(ordered);
       if (area < 0.09 || area > 0.96) return null;
 
-      // Keep exact fitted paper edge (0% inward shave) to preserve seals & giáp lai stamps
-      return ordered;
+      // Anchor straight edge lines across any red seal (dấu giáp lai) from corner to corner
+      return orderQuadPoints(anchorQuadToStamps(ordered, data, targetW, targetH));
+    }
+
+    function anchorQuadToStamps(quad, data, width, height) {
+      // Uses red seal (dấu giáp lai) pixels near any of the 4 edges as an anchor:
+      // pushes that straight edge line parallel outward all the way to both corners
+      // so the paper edge stays ruler-straight and NEVER slices the stamp.
+      const cx = quad.reduce((s, p) => s + p.x, 0) / 4;
+      const cy = quad.reduce((s, p) => s + p.y, 0) / 4;
+
+      const lines = [];
+      for (let i = 0; i < 4; i++) {
+        const a = quad[i];
+        const b = quad[(i + 1) % 4];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        // Unit normal pointing OUTWARD from polygon center
+        let nx = dy / len;
+        let ny = -dx / len;
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        if (nx * (mx - cx) + ny * (my - cy) < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        const c = -(nx * a.x + ny * a.y);
+        lines.push({ nx, ny, c, a, b, len });
+      }
+
+      // Collect red seal (dấu đỏ / dấu giáp lai) pixels (strict enough to ignore wood desk tones)
+      const maxPush = [0, 0, 0, 0];
+      const stampHits = [0, 0, 0, 0];
+      const maxOutLimit = 0.045; // Cap outward push at 4.5% of frame for safety
+
+      for (let y = 1; y < height - 1; y++) {
+        const py = y / height;
+        for (let x = 1; x < width - 1; x++) {
+          const idx = (y * width + x) * 4;
+          const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+          if (!(r > 108 && (r - g) > 40 && (r - b) > 38)) continue;
+
+          const px = x / width;
+          for (let s = 0; s < 4; s++) {
+            const L = lines[s];
+            // Signed perpendicular distance: > 0 means OUTSIDE the fitted edge
+            const distOut = L.nx * px + L.ny * py + L.c;
+            if (distOut < -0.10 || distOut > maxOutLimit) continue;
+
+            // Check that pixel projects along this edge span (10%..90%)
+            const tx = (px - L.a.x) * (L.b.x - L.a.x) + (py - L.a.y) * (L.b.y - L.a.y);
+            const t = tx / (L.len * L.len || 1);
+            if (t >= 0.05 && t <= 0.95) {
+              stampHits[s]++;
+              if (distOut > maxPush[s]) {
+                maxPush[s] = distOut;
+              }
+            }
+          }
+        }
+      }
+
+      let shiftedAny = false;
+      const shiftedLines = lines.map((L, s) => {
+        // Require a real cluster of red stamp pixels (>= 5 at 200px grid) near that edge
+        if (stampHits[s] >= 5 && maxPush[s] > 0.001) {
+          shiftedAny = true;
+          const push = Math.min(maxOutLimit, maxPush[s] + 0.004); // small 0.4% breathing room
+          return { nx: L.nx, ny: L.ny, c: L.c - push };
+        }
+        return { nx: L.nx, ny: L.ny, c: L.c };
+      });
+
+      if (!shiftedAny) return quad;
+
+      // Re-intersect adjacent ruler-straight lines to form exact corners from end to end
+      const corners = [
+        intersectLines(shiftedLines[3], shiftedLines[0]),
+        intersectLines(shiftedLines[0], shiftedLines[1]),
+        intersectLines(shiftedLines[1], shiftedLines[2]),
+        intersectLines(shiftedLines[2], shiftedLines[3]),
+      ];
+      if (corners.some((c) => !c)) return quad;
+      return corners.map((c) => ({
+        x: Math.max(0, Math.min(1, c.x)),
+        y: Math.max(0, Math.min(1, c.y)),
+      }));
     }
 
     function polygonArea(pts) {
@@ -1435,6 +1521,78 @@
       return trimmed;
     }
 
+    function fillCurledEdgeGaps(canvas) {
+      // Smoothly fills narrow dark background dips caused by curled/wavy paper edges
+      // inside the outer 2.4% band with clean white paper, preserving ALL red/blue stamps & text inside.
+      const w = canvas.width;
+      const h = canvas.height;
+      const ctx = canvas.getContext('2d');
+      const img = ctx.getImageData(0, 0, w, h);
+      const d = img.data;
+
+      // Sample interior paper reference luminance
+      let lumSamples = [];
+      const stepX = Math.max(6, Math.round(w / 32));
+      const stepY = Math.max(6, Math.round(h / 32));
+      for (let y = Math.round(h * 0.14); y < Math.round(h * 0.86); y += stepY) {
+        for (let x = Math.round(w * 0.14); x < Math.round(w * 0.86); x += stepX) {
+          const i = (y * w + x) * 4;
+          lumSamples.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        }
+      }
+      lumSamples.sort((a, b) => a - b);
+      const paperLum = lumSamples[Math.floor(lumSamples.length * 0.80)] || 220;
+      const darkCut = Math.max(65, paperLum - 68);
+
+      const bandX = Math.round(w * 0.024);
+      const bandY = Math.round(h * 0.024);
+
+      const isBgPixel = (idx) => {
+        const r = d[idx], g = d[idx + 1], b = d[idx + 2];
+        // NEVER touch red/blue stamp or signature ink
+        if (isStampOrInkColor(r, g, b)) return false;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        return lum < darkCut;
+      };
+
+      // Flood inward ONLY from the outermost edge pixels inside the narrow 2.4% band
+      const fillPixelWhite = (idx) => {
+        d[idx] = 255; d[idx + 1] = 255; d[idx + 2] = 255; d[idx + 3] = 255;
+      };
+
+      // Top edge inward
+      for (let x = 0; x < w; x++) {
+        for (let y = 0; y < bandY; y++) {
+          const idx = (y * w + x) * 4;
+          if (isBgPixel(idx)) fillPixelWhite(idx); else break;
+        }
+      }
+      // Bottom edge inward
+      for (let x = 0; x < w; x++) {
+        for (let y = h - 1; y >= h - bandY; y--) {
+          const idx = (y * w + x) * 4;
+          if (isBgPixel(idx)) fillPixelWhite(idx); else break;
+        }
+      }
+      // Left edge inward
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < bandX; x++) {
+          const idx = (y * w + x) * 4;
+          if (isBgPixel(idx)) fillPixelWhite(idx); else break;
+        }
+      }
+      // Right edge inward
+      for (let y = 0; y < h; y++) {
+        for (let x = w - 1; x >= w - bandX; x--) {
+          const idx = (y * w + x) * 4;
+          if (isBgPixel(idx)) fillPixelWhite(idx); else break;
+        }
+      }
+
+      ctx.putImageData(img, 0, 0);
+      return canvas;
+    }
+
     function warpPerspective(sourceCanvas, normQuad, autoStripBorder = true) {
       const quad = normQuad;
       const sw = sourceCanvas.width;
@@ -1461,8 +1619,8 @@
       }
 
       // Clamp output resolution for crisp A4 quality & fast phone performance
-      const maxDim = 2480;
-      const minDim = 1400;
+      const maxDim = 3508;
+      const minDim = 2200;
       const scaleDown = Math.min(1, maxDim / Math.max(outW, outH));
       outW = Math.max(300, Math.round(outW * scaleDown));
       outH = Math.max(300, Math.round(outH * scaleDown));
@@ -1513,19 +1671,52 @@
           const y0 = sy | 0;
           const outIdx = (y * outW + x) * 4;
 
-          if (x0 >= 0 && x0 < sw - 1 && y0 >= 0 && y0 < sh - 1) {
+          if (x0 >= 1 && x0 < sw - 2 && y0 >= 1 && y0 < sh - 2) {
+            // Sharp Catmull-Rom Bicubic 4x4 interpolation (keeps tiny Vietnamese letters & seals crisp for 300 DPI print)
+            const fx = sx - x0;
+            const fy = sy - y0;
+            const fx2 = fx * fx, fx3 = fx2 * fx;
+            const fy2 = fy * fy, fy3 = fy2 * fy;
+
+            const wx0 = -0.5 * fx3 + fx2 - 0.5 * fx;
+            const wx1 =  1.5 * fx3 - 2.5 * fx2 + 1.0;
+            const wx2 = -1.5 * fx3 + 2.0 * fx2 + 0.5 * fx;
+            const wx3 =  0.5 * fx3 - 0.5 * fx2;
+
+            const wy0 = -0.5 * fy3 + fy2 - 0.5 * fy;
+            const wy1 =  1.5 * fy3 - 2.5 * fy2 + 1.0;
+            const wy2 = -1.5 * fy3 + 2.0 * fy2 + 0.5 * fy;
+            const wy3 =  0.5 * fy3 - 0.5 * fy2;
+
+            const rowBase0 = ((y0 - 1) * sw + (x0 - 1)) * 4;
+            const rowStride = sw * 4;
+
+            for (let c = 0; c < 3; c++) {
+              const r0 = rowBase0 + c;
+              const r1 = r0 + rowStride;
+              const r2 = r1 + rowStride;
+              const r3 = r2 + rowStride;
+
+              const v0 = sData[r0] * wx0 + sData[r0 + 4] * wx1 + sData[r0 + 8] * wx2 + sData[r0 + 12] * wx3;
+              const v1 = sData[r1] * wx0 + sData[r1 + 4] * wx1 + sData[r1 + 8] * wx2 + sData[r1 + 12] * wx3;
+              const v2 = sData[r2] * wx0 + sData[r2 + 4] * wx1 + sData[r2 + 8] * wx2 + sData[r2 + 12] * wx3;
+              const v3 = sData[r3] * wx0 + sData[r3 + 4] * wx1 + sData[r3 + 8] * wx2 + sData[r3 + 12] * wx3;
+
+              const val = v0 * wy0 + v1 * wy1 + v2 * wy2 + v3 * wy3;
+              dData[outIdx + c] = val < 0 ? 0 : val > 255 ? 255 : val;
+            }
+            dData[outIdx + 3] = 255;
+          } else if (x0 >= 0 && x0 < sw - 1 && y0 >= 0 && y0 < sh - 1) {
             const fx = sx - x0;
             const fy = sy - y0;
             const w00 = (1 - fx) * (1 - fy);
             const w10 = fx * (1 - fy);
             const w01 = (1 - fx) * fy;
             const w11 = fx * fy;
-
             const i00 = (y0 * sw + x0) * 4;
             const i10 = i00 + 4;
             const i01 = i00 + sw * 4;
             const i11 = i01 + 4;
-
             dData[outIdx]     = sData[i00] * w00     + sData[i10] * w10     + sData[i01] * w01     + sData[i11] * w11;
             dData[outIdx + 1] = sData[i00 + 1] * w00 + sData[i10 + 1] * w10 + sData[i01 + 1] * w01 + sData[i11 + 1] * w11;
             dData[outIdx + 2] = sData[i00 + 2] * w00 + sData[i10 + 2] * w10 + sData[i01 + 2] * w01 + sData[i11 + 2] * w11;
@@ -1540,12 +1731,118 @@
       }
 
       outCtx.putImageData(dstImg, 0, 0);
-      return autoStripBorder ? stripResidualBackgroundBorder(outCanvas) : outCanvas;
+      if (!autoStripBorder) return outCanvas;
+      const trimmed = stripResidualBackgroundBorder(outCanvas);
+      return fillCurledEdgeGaps(trimmed);
     }
 
     /* =====================================================================
        IMAGE ENHANCEMENT FILTERS (Magic Color / B&W / Grayscale / Original)
     ===================================================================== */
+    function estimatePaperIlluminationMap(data, width, height, gridW = 28, gridH = 38) {
+      // Build a coarse RGB illumination surface representing ONLY local paper color & lighting
+      // (ignores dark text ink and saturated red/blue stamps so shadows vanish without color shift)
+      const count = gridW * gridH;
+      const cellR = new Float32Array(count);
+      const cellG = new Float32Array(count);
+      const cellB = new Float32Array(count);
+      const cellHas = new Uint8Array(count);
+
+      const cw = width / gridW;
+      const ch = height / gridH;
+      const stepX = Math.max(2, Math.floor(cw / 10));
+      const stepY = Math.max(2, Math.floor(ch / 10));
+
+      for (let gy = 0; gy < gridH; gy++) {
+        const y0 = Math.floor(gy * ch);
+        const y1 = Math.min(height, Math.floor((gy + 1) * ch));
+        for (let gx = 0; gx < gridW; gx++) {
+          const x0 = Math.floor(gx * cw);
+          const x1 = Math.min(width, Math.floor((gx + 1) * cw));
+
+          const samples = [];
+          for (let y = y0; y < y1; y += stepY) {
+            for (let x = x0; x < x1; x += stepX) {
+              const i = (y * width + x) * 4;
+              const r = data[i], g = data[i + 1], b = data[i + 2];
+              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+              const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+              const sat = mx === 0 ? 0 : (mx - mn) / mx;
+              // Score favors bright, low-saturation paper pixels (rejects text & stamps)
+              const score = lum - sat * 95;
+              samples.push({ score, r, g, b, lum });
+            }
+          }
+
+          if (samples.length === 0) continue;
+          samples.sort((a, b) => a.score - b.score);
+          // Average top ~25% brightest/least-saturated pixels inside cell
+          const start = Math.floor(samples.length * 0.72);
+          let sr = 0, sg = 0, sb = 0, n = 0;
+          for (let k = start; k < samples.length; k++) {
+            sr += samples[k].r;
+            sg += samples[k].g;
+            sb += samples[k].b;
+            n++;
+          }
+          const idx = gy * gridW + gx;
+          if (n > 0) {
+            cellR[idx] = sr / n;
+            cellG[idx] = sg / n;
+            cellB[idx] = sb / n;
+            cellHas[idx] = 1;
+          }
+        }
+      }
+
+      // Compute median brightness across valid cells to guard any cell covered entirely by a large seal/photo
+      const validLums = [];
+      for (let i = 0; i < count; i++) {
+        if (cellHas[i]) validLums.push(0.299 * cellR[i] + 0.587 * cellG[i] + 0.114 * cellB[i]);
+      }
+      validLums.sort((a, b) => a - b);
+      const fallbackLum = validLums[Math.floor(validLums.length * 0.65)] || 225;
+      for (let i = 0; i < count; i++) {
+        if (!cellHas[i]) {
+          cellR[i] = cellG[i] = cellB[i] = fallbackLum;
+        }
+      }
+
+      // Smooth 2 passes (3x3 weighted blur) so illumination surface is silky continuous with zero grid seams
+      const smoothOnce = (src) => {
+        const dst = new Float32Array(count);
+        for (let y = 0; y < gridH; y++) {
+          for (let x = 0; x < gridW; x++) {
+            let sum = 0, wsum = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = Math.max(0, Math.min(gridH - 1, y + dy));
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = Math.max(0, Math.min(gridW - 1, x + dx));
+                const w = (dx === 0 && dy === 0) ? 4 : (dx === 0 || dy === 0) ? 2 : 1;
+                sum += src[ny * gridW + nx] * w;
+                wsum += w;
+              }
+            }
+            dst[y * gridW + x] = sum / wsum;
+          }
+        }
+        return dst;
+      };
+
+      let sR = smoothOnce(smoothOnce(cellR));
+      let sG = smoothOnce(smoothOnce(cellG));
+      let sB = smoothOnce(smoothOnce(cellB));
+
+      // Clamp floor so extremely dark regions never amplify noise into white
+      for (let i = 0; i < count; i++) {
+        if (sR[i] < 95) sR[i] = 95;
+        if (sG[i] < 95) sG[i] = 95;
+        if (sB[i] < 95) sB[i] = 95;
+      }
+
+      return { sR, sG, sB, gridW, gridH };
+    }
+
     function renderFilteredPreview() {
       if (!state.rectifiedCanvas) return;
       const base = state.rectifiedCanvas;
@@ -1567,62 +1864,105 @@
       const filter = state.currentFilter;
 
       if (filter !== 'original' || brightness !== 0 || contrast !== 0) {
-        const img = wCtx.getImageData(0, 0, work.width, work.height);
+        const w = work.width, h = work.height;
+        const img = wCtx.getImageData(0, 0, w, h);
         const d = img.data;
         const cFactor = (259 * (contrast + 255)) / (255 * (259 - contrast));
 
-        // Sample histogram to find real paper white-point smoothly (zero harsh jumps, zero speckles)
-        let whitePoint = 242;
-        if (filter === 'magic' || filter === 'gray') {
-          const hist = new Uint32Array(256);
-          const step = Math.max(4, Math.floor((d.length / 4) / 20000)) * 4;
-          let count = 0;
-          for (let i = 0; i < d.length; i += step) {
-            const l = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
-            hist[l]++;
-            count++;
-          }
-          // 90th percentile = natural bright paper color
-          let acc = 0;
-          const target = count * 0.90;
-          for (let t = 0; t < 256; t++) {
-            acc += hist[t];
-            if (acc >= target) { whitePoint = Math.max(175, Math.min(250, t + 6)); break; }
-          }
-        }
-        const scaleWhite = 255 / whitePoint;
+        // Estimate smooth local illumination map for even white paper across all 4 corners
+        const useIllum = (filter === 'magic' || filter === 'gray' || filter === 'bw');
+        const illum = useIllum ? estimatePaperIlluminationMap(d, w, h, 28, 38) : null;
+        const gW = illum ? illum.gridW : 1;
+        const gH = illum ? illum.gridH : 1;
+        const gWm1 = gW - 1;
+        const gHm1 = gH - 1;
 
-        for (let i = 0; i < d.length; i += 4) {
-          let r = d[i], g = d[i + 1], b = d[i + 2];
-
-          if (filter === 'magic') {
-            // Smooth continuous white-point stretch (keeps anti-aliased letter edges silky & natural)
-            r = Math.min(255, r * scaleWhite);
-            g = Math.min(255, g * scaleWhite);
-            b = Math.min(255, b * scaleWhite);
-            r = cFactor * (r + brightness - 128) + 128;
-            g = cFactor * (g + brightness - 128) + 128;
-            b = cFactor * (b + brightness - 128) + 128;
-          } else if (filter === 'gray') {
-            let y = (0.299 * r + 0.587 * g + 0.114 * b) * scaleWhite;
-            y = cFactor * (y + brightness - 128) + 128;
-            r = g = b = y;
-          } else if (filter === 'bw') {
-            let y = 0.299 * r + 0.587 * g + 0.114 * b;
-            y = cFactor * (y + brightness - 128) + 128;
-            // Smooth anti-aliased ramp (prevents jagged stair-step letters)
-            const t = Math.max(0, Math.min(1, (y - 115) / 65));
-            const smooth = t * t * (3 - 2 * t);
-            r = g = b = smooth * 255;
-          } else {
-            r = cFactor * (r + brightness - 128) + 128;
-            g = cFactor * (g + brightness - 128) + 128;
-            b = cFactor * (b + brightness - 128) + 128;
+        for (let y = 0; y < h; y++) {
+          let gy0 = 0, gy1 = 0, fy = 0;
+          if (illum) {
+            const gy = (y / h) * gHm1;
+            gy0 = Math.min(gHm1, gy | 0);
+            gy1 = Math.min(gHm1, gy0 + 1);
+            fy = gy - gy0;
           }
+          const rowOff = y * w * 4;
+          const r0Off = gy0 * gW;
+          const r1Off = gy1 * gW;
 
-          d[i]     = Math.max(0, Math.min(255, r));
-          d[i + 1] = Math.max(0, Math.min(255, g));
-          d[i + 2] = Math.max(0, Math.min(255, b));
+          for (let x = 0; x < w; x++) {
+            const i = rowOff + x * 4;
+            let r = d[i], g = d[i + 1], b = d[i + 2];
+
+            if (illum) {
+              const gx = (x / w) * gWm1;
+              const gx0 = Math.min(gWm1, gx | 0);
+              const gx1 = Math.min(gWm1, gx0 + 1);
+              const fx = gx - gx0;
+
+              const i00 = r0Off + gx0, i10 = r0Off + gx1;
+              const i01 = r1Off + gx0, i11 = r1Off + gx1;
+              const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy);
+              const w01 = (1 - fx) * fy,       w11 = fx * fy;
+
+              const bgR = illum.sR[i00] * w00 + illum.sR[i10] * w10 + illum.sR[i01] * w01 + illum.sR[i11] * w11;
+              const bgG = illum.sG[i00] * w00 + illum.sG[i10] * w10 + illum.sG[i01] * w01 + illum.sG[i11] * w11;
+              const bgB = illum.sB[i00] * w00 + illum.sB[i10] * w10 + illum.sB[i01] * w01 + illum.sB[i11] * w11;
+
+              // Divide by local illumination so bright & shadowed paper both become uniform crisp white!
+              // Because each channel scales relative to its local white paper, red seals & blue ink keep true colors.
+              const avgBg = (bgR + bgG + bgB) / 3;
+              const isColorInk = isStampOrInkColor(r, g, b);
+              const divR = isColorInk ? avgBg : bgR;
+              const divG = isColorInk ? avgBg : bgG;
+              const divB = isColorInk ? avgBg : bgB;
+
+              let nr = (r / divR) * 255;
+              let ng = (g / divG) * 255;
+              let nb = (b / divB) * 255;
+
+              if (filter === 'magic') {
+                // Smooth white-knee lift: removes faint paper grain while keeping text & stamps smooth and true
+                const liftChannel = (v) => {
+                  if (v >= 255) return 255;
+                  if (v > 224) {
+                    const t = (v - 224) / 31;
+                    return v + (255 - v) * (t * t * (3 - 2 * t));
+                  }
+                  return v;
+                };
+                if (!isColorInk) {
+                  nr = liftChannel(nr);
+                  ng = liftChannel(ng);
+                  nb = liftChannel(nb);
+                }
+                r = cFactor * (nr + brightness - 128) + 128;
+                g = cFactor * (ng + brightness - 128) + 128;
+                b = cFactor * (nb + brightness - 128) + 128;
+              } else if (filter === 'gray') {
+                let lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+                if (lum > 224) {
+                  const t = Math.min(1, (lum - 224) / 31);
+                  lum = lum + (255 - lum) * (t * t * (3 - 2 * t));
+                }
+                lum = cFactor * (lum + brightness - 128) + 128;
+                r = g = b = lum;
+              } else if (filter === 'bw') {
+                let lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+                lum = cFactor * (lum + brightness - 128) + 128;
+                const t = Math.max(0, Math.min(1, (lum - 135) / 55));
+                const smooth = t * t * (3 - 2 * t);
+                r = g = b = smooth * 255;
+              }
+            } else {
+              r = cFactor * (r + brightness - 128) + 128;
+              g = cFactor * (g + brightness - 128) + 128;
+              b = cFactor * (b + brightness - 128) + 128;
+            }
+
+            d[i]     = r < 0 ? 0 : r > 255 ? 255 : r;
+            d[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+            d[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+          }
         }
         wCtx.putImageData(img, 0, 0);
       }
@@ -1653,7 +1993,7 @@
 
     function openEditorWithCanvas(sourceCanvas, preDetectedQuad) {
       // Scale down extremely huge photos to keep memory smooth on mobile
-      const maxEdge = 3200;
+      const maxEdge = 4200;
       let w = sourceCanvas.width;
       let h = sourceCanvas.height;
       if (Math.max(w, h) > maxEdge) {
@@ -1961,7 +2301,7 @@
       const folderId = state.activeFolderId || (state.folders[0] && state.folders[0].id);
       if (!folderId) return;
 
-      const dataUrl = state.filteredCanvas.toDataURL('image/jpeg', 0.95);
+      const dataUrl = state.filteredCanvas.toDataURL('image/jpeg', 0.96);
       // Generate lightweight thumbnail for smooth grid rendering
       const tCanvas = document.createElement('canvas');
       const tw = 320;
