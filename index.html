@@ -1074,15 +1074,15 @@
     }
 
     function isStampOrInkColor(r, g, b) {
-      // Red/crimson seal (dấu đỏ / dấu giáp lai)
-      const isRedStamp = (r > 95 && (r - g) > 30 && (r - b) > 30);
+      // Red/crimson/faded-pink seal (dấu đỏ / dấu giáp lai) even under dim indoor light
+      const isRedStamp = (r > 90 && (r - g) > 20 && (r - b) > 18 && r > g * 1.15 && r > b * 1.14);
       // Blue ballpoint / blue seal ink
-      const isBlueStamp = (b > 95 && (b - r) > 30 && (b - g) > 15);
+      const isBlueStamp = (b > 90 && (b - r) > 22 && (b - g) > 12 && b > r * 1.18);
       return isRedStamp || isBlueStamp;
     }
 
     function detectDocumentQuad(sourceCanvas) {
-      const targetW = 200;
+      const targetW = 260;
       const aspect = sourceCanvas.height / Math.max(1, sourceCanvas.width);
       const targetH = Math.max(110, Math.round(targetW * aspect));
       detectWorkCanvas.width = targetW;
@@ -1293,14 +1293,14 @@
       // Collect red seal (dấu đỏ / dấu giáp lai) pixels (strict enough to ignore wood desk tones)
       const maxPush = [0, 0, 0, 0];
       const stampHits = [0, 0, 0, 0];
-      const maxOutLimit = 0.045; // Cap outward push at 4.5% of frame for safety
+      const maxOutLimit = 0.06; // Allow up to 6% outward push to protect full giáp lai seal
 
       for (let y = 1; y < height - 1; y++) {
         const py = y / height;
         for (let x = 1; x < width - 1; x++) {
           const idx = (y * width + x) * 4;
           const r = data[idx], g = data[idx + 1], b = data[idx + 2];
-          if (!(r > 108 && (r - g) > 40 && (r - b) > 38)) continue;
+          if (!(r > 96 && (r - g) > 22 && (r - b) > 20 && r > g * 1.18 && r > b * 1.16)) continue;
 
           const px = x / width;
           for (let s = 0; s < 4; s++) {
@@ -1325,9 +1325,9 @@
       let shiftedAny = false;
       const shiftedLines = lines.map((L, s) => {
         // Require a real cluster of red stamp pixels (>= 5 at 200px grid) near that edge
-        if (stampHits[s] >= 5 && maxPush[s] > 0.001) {
+        if (stampHits[s] >= 3 && maxPush[s] > 0) {
           shiftedAny = true;
-          const push = Math.min(maxOutLimit, maxPush[s] + 0.004); // small 0.4% breathing room
+          const push = Math.min(maxOutLimit, maxPush[s] + 0.009); // 0.9% breathing room outside seal
           return { nx: L.nx, ny: L.ny, c: L.c - push };
         }
         return { nx: L.nx, ny: L.ny, c: L.c };
@@ -1500,8 +1500,8 @@
         return total > 0 && bgCount / total > 0.68;
       };
 
-      const maxTrimY = Math.round(h * 0.028);
-      const maxTrimX = Math.round(w * 0.028);
+      const maxTrimY = Math.round(h * 0.018);
+      const maxTrimX = Math.round(w * 0.018);
       let top = 0, bottom = h - 1, left = 0, right = w - 1;
 
       while (top < maxTrimY && isRowBackground(top)) top++;
@@ -1921,19 +1921,32 @@
               let nb = (b / divB) * 255;
 
               if (filter === 'magic') {
-                // Smooth white-knee lift: removes faint paper grain while keeping text & stamps smooth and true
-                const liftChannel = (v) => {
-                  if (v >= 255) return 255;
-                  if (v > 224) {
-                    const t = (v - 224) / 31;
-                    return v + (255 - v) * (t * t * (3 - 2 * t));
-                  }
-                  return v;
-                };
+                // Strong, silky paper-white normalization: makes ALL corners pure white (255,255,255)
+                // while keeping black text crisp & red/blue stamps vibrant and true-to-life
                 if (!isColorInk) {
-                  nr = liftChannel(nr);
-                  ng = liftChannel(ng);
-                  nb = liftChannel(nb);
+                  const yNorm = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+                  const mxN = Math.max(nr, ng, nb), mnN = Math.min(nr, ng, nb);
+                  const satN = mxN <= 1 ? 0 : (mxN - mnN) / mxN;
+                  if (satN < 0.24 && yNorm > 192) {
+                    // Smoothly pull gray/warm paper all the way to pure uniform white
+                    const t = Math.min(1, (yNorm - 192) / 48);
+                    const k = t * t * (3 - 2 * t);
+                    nr = nr + (255 - nr) * k;
+                    ng = ng + (255 - ng) * k;
+                    nb = nb + (255 - nb) * k;
+                    // Also remove faint yellow/blue cast on white paper
+                    const wMix = k * 0.85;
+                    const pureW = Math.min(255, 0.299 * nr + 0.587 * ng + 0.114 * nb);
+                    nr = nr * (1 - wMix) + pureW * wMix;
+                    ng = ng * (1 - wMix) + pureW * wMix;
+                    nb = nb * (1 - wMix) + pureW * wMix;
+                  } else if (satN < 0.22 && yNorm < 148) {
+                    // Gently deepen dark ink strokes for crisp laser-print look against white paper
+                    const darkK = Math.max(0.72, 1 - (148 - yNorm) / 420);
+                    nr *= darkK;
+                    ng *= darkK;
+                    nb *= darkK;
+                  }
                 }
                 r = cFactor * (nr + brightness - 128) + 128;
                 g = cFactor * (ng + brightness - 128) + 128;
